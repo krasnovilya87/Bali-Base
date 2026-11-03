@@ -393,12 +393,60 @@ const priceText = (info: Pass1) => {
   return info.price_note === 'from' ? `from ${text}` : text;
 };
 
+// Price written in the post text, used when the model did not return one. Handles "23.900.000idr",
+// "1.200.000 IDR", "2.5jt", "250k", "$300"; the amount after a price word ("цена", "за", "продаю") wins.
+const NUMBER = '\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+(?:[.,]\\d+)?';
+const MULTIPLIER: Record<string, number> = { jt: 1e6, juta: 1e6, млн: 1e6, mln: 1e6, m: 1e6, лям: 1e6, лимон: 1e6, k: 1e3, к: 1e3, rb: 1e3, тыс: 1e3 };
+const IDR_RE = new RegExp(`(${NUMBER})\\s*(idr|rp\\.?|rupiah|руп\\w*|jt|juta|млн|mln|лям\\w*|лимон\\w*|m|k|к|rb|тыс\\w*)(?![a-zа-яё])`, 'gi');
+const USD_RE = new RegExp(`(?:\\$|usd)\\s?(${NUMBER})`, 'gi');
+const PRICE_WORD_RE = /(цена|стоит|продаю|продам|отдам|за|price|harga|sell|for)\W*$/i;
+
+const toNumber = (raw: string) => {
+  const digits = raw.replace(/\s/g, '');
+  if (/^\d{1,3}([.,]\d{3})+$/.test(digits)) return Number(digits.replace(/[.,]/g, ''));
+  return Number(digits.replace(',', '.'));
+};
+
+export const priceFromText = (text: string) => {
+  const found: Array<{ value: number; currency: 'IDR' | 'USD'; index: number }> = [];
+  for (const match of text.matchAll(IDR_RE)) {
+    const unit = match[2].toLowerCase();
+    const value = toNumber(match[1]) * (MULTIPLIER[unit] || 1);
+    if (value >= 10_000) found.push({ value, currency: 'IDR', index: match.index ?? 0 });
+  }
+  for (const match of text.matchAll(USD_RE)) {
+    const value = toNumber(match[1]);
+    if (value >= 1 && value <= 100_000) found.push({ value, currency: 'USD', index: match.index ?? 0 });
+  }
+  if (!found.length) {
+    // A plain amount with thousand separators and no unit, e.g. "Продаю за 2.800.000".
+    for (const match of text.matchAll(new RegExp(`(?<![\\d.,])(${NUMBER})(?![\\d])`, 'g'))) {
+      const value = toNumber(match[1]);
+      if (value >= 100_000) found.push({ value, currency: 'IDR', index: match.index ?? 0 });
+    }
+  }
+  if (!found.length) return null;
+  const priced = found.find(item => PRICE_WORD_RE.test(text.slice(Math.max(0, item.index - 20), item.index))) || found[0];
+  const { value, currency } = priced;
+  const pricePerDay = currency === 'USD' ? Math.round(value * RATES.USD) : Math.round(value);
+  const amount = Number.isInteger(value) ? value.toLocaleString('en-US').replace(/,/g, ' ') : String(value);
+  return { value, currency, pricePerDay, priceText: currency === 'USD' ? `$${amount}` : `Rp ${amount}` };
+};
+
 const FALLBACK_SUBCATEGORY: Record<string, string> = { ads: 'other_ads', services: 'other_services', afisha: 'afisha_other', life: 'life_other' };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pass1, details: Pass2): { listing?: Listing; reason?: string } => {
   const schema = getSiteSchema();
   const info = normalizeSection(rawInfo);
+  // The model sometimes leaves the price out; the price written in the text is used then.
+  if (!priceIdr(info) && info.price_note !== 'free' && info.price !== 0) {
+    const fromText = priceFromText(post.text);
+    if (fromText) {
+      info.price = fromText.value;
+      info.currency = fromText.currency;
+    }
+  }
   const section: string = info.section;
   if (!(SECTIONS as readonly string[]).includes(section)) return { reason: info.reject_reason || 'other' };
   const validSubs = (section === 'ads' ? schema.ads.subcategories
