@@ -14,24 +14,7 @@ const SKIP_PATH_RE = /\/(login|logout|signin|signup|register|account|profile|car
 
 const hash = (value: string) => createHash('sha1').update(value).digest('hex').slice(0, 12);
 
-// Source id kept in Firestore: "site_" + host and path, safe for document ids.
-export const siteSourceName = (url: URL) => `site_${(url.host + url.pathname).toLowerCase()
-  .replace(/^www\./, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`.slice(0, 80);
-
-export const parseSiteUrl = (raw: string): URL | null => {
-  const value = raw.trim();
-  if (!value) return null;
-  try {
-    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
-    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname.includes('.')) return null;
-    // Local and private addresses are refused: the server must not be used to read its own network.
-    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i.test(url.hostname)) return null;
-    url.hash = '';
-    return url;
-  } catch {
-    return null;
-  }
-};
+export { parseSiteUrl, siteSourceName } from '../../utils/parserSources';
 
 const fetchHtml = async (url: string) => {
   const response = await fetch(url, {

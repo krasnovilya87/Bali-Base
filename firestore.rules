@@ -240,6 +240,16 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Parser settings and status (config, state, run): edited by admins from the admin tab, also on the live site.
+    match /telegram_import/{docId} {
+      allow read, write: if isAdmin() && docId in ['config', 'state', 'run'];
+    }
+
+    // Posts collected by the parser: admins remove them together with their source.
+    match /telegram_posts/{postId} {
+      allow read, delete: if isAdmin();
+    }
+
     match /google_places_review_cache/{listingId} {
       allow read: if true;
       allow write: if false;

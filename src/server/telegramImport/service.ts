@@ -2,8 +2,8 @@ import { firebaseAdminApp } from '../firebaseAdmin';
 import firebaseConfig from '../../config/firebaseConfig';
 import { DEFAULT_FIRST_DAYS, isTelegramConfigured } from './collector';
 import { runImport } from './pipeline';
-import { DEFAULT_EVERY_DAYS, isDue, nextRunAt, SCHEDULE_DAYS } from './schedule';
-import { parseSiteUrl, siteSourceName } from './siteCollector';
+import { DEFAULT_EVERY_DAYS, nextRunAt, SCHEDULE_DAYS } from './schedule';
+import { buildSourceEntry, findSource, parseEveryDays, ParserSourceError } from '../../utils/parserSources';
 import {
   claimRun,
   forgetChannel,
@@ -20,34 +20,8 @@ import {
 // otherwise (local development) it runs in this API process.
 const JOB_NAME = process.env.TELEGRAM_IMPORT_JOB || '';
 const JOB_REGION = process.env.TELEGRAM_IMPORT_REGION || 'asia-southeast1';
-const CHANNEL_RE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
-const MIN_SCAN_DAYS = 1;
-const MAX_SCAN_DAYS = 365;
-const SCHEDULER_TICK_MS = 60 * 60 * 1000;
-
-export class SourceInputError extends Error {}
-
-// "@name", "name", "t.me/name", "https://t.me/s/name/123", "telegram.me/name", "tg://resolve?domain=name".
-export const normalizeChannel = (value: string) => {
-  const raw = value.trim();
-  const resolve = raw.match(/^tg:\/\/resolve\?domain=([^&\s]+)/i);
-  if (resolve) return resolve[1];
-  const path = raw
-    .replace(/^https?:\/\//i, '')
-    .replace(/^(www\.)?(t\.me|telegram\.me|telegram\.dog)\//i, '')
-    .replace(/^s\//i, '')
-    .replace(/^@/, '');
-  return path.split(/[/?#\s]/)[0];
-};
-
-const isTelegramInput = (value: string) => /^(@|tg:\/\/)|^(https?:\/\/)?(www\.)?(t\.me|telegram\.me|telegram\.dog)\//i.test(value.trim())
-  || CHANNEL_RE.test(value.trim());
-
-const findEntry = (entries: ChannelEntry[], raw: string) => {
-  const key = raw.trim().toLowerCase();
-  const channel = normalizeChannel(raw).toLowerCase();
-  return entries.find(item => item.name.toLowerCase() === key || item.name.toLowerCase() === channel);
-};
+// Input mistakes answer 400 in routes.ts.
+export { ParserSourceError as SourceInputError } from '../../utils/parserSources';
 
 export const getAvailability = () => (isTelegramConfigured()
   ? { available: true, telegramAvailable: true }
@@ -57,48 +31,11 @@ export const getAvailability = () => (isTelegramConfigured()
       reason: 'TELEGRAM_SESSION, TELEGRAM_API_ID and TELEGRAM_API_HASH are not set on the server: Telegram channels are skipped, sites still work.'
     });
 
-const parseDays = (rawDays: unknown) => {
-  const days = Math.round(Number(rawDays ?? DEFAULT_FIRST_DAYS));
-  if (!Number.isFinite(days) || days < MIN_SCAN_DAYS || days > MAX_SCAN_DAYS) {
-    throw new SourceInputError(`The scan period must be from ${MIN_SCAN_DAYS} to ${MAX_SCAN_DAYS} days.`);
-  }
-  return days;
-};
-
-const parseEveryDays = (raw: unknown) => {
-  const value = Math.round(Number(raw ?? DEFAULT_EVERY_DAYS));
-  if (!(SCHEDULE_DAYS as readonly number[]).includes(value)) {
-    throw new SourceInputError(`The update frequency must be one of ${SCHEDULE_DAYS.join(', ')} days.`);
-  }
-  return value;
-};
-
 /** Adds a Telegram channel or a web page. Answers with the source names, as before. */
 export const addChannel = async (raw: string, rawDays: unknown, rawEveryDays?: unknown, rawType?: unknown) => {
-  const input = raw.trim();
-  if (!input) throw new SourceInputError('Enter a Telegram channel or a site address.');
-  const days = parseDays(rawDays);
-  const everyDays = parseEveryDays(rawEveryDays);
-  const type = rawType === 'site' || rawType === 'telegram' ? rawType : (isTelegramInput(input) ? 'telegram' : 'site');
-  let entry: ChannelEntry;
-
-  if (type === 'telegram') {
-    if (/^(https?:\/\/)?(www\.)?(t\.me|telegram\.me)\/(\+|joinchat\/)/i.test(input)) {
-      throw new SourceInputError('Private invite links cannot be read: use the public @username of the channel or chat.');
-    }
-    const channel = normalizeChannel(input);
-    if (!CHANNEL_RE.test(channel)) {
-      throw new SourceInputError('Enter a public channel username (5-32 letters, digits or _) or a t.me link.');
-    }
-    entry = { name: channel, type: 'telegram', days, everyDays };
-  } else {
-    const url = parseSiteUrl(input);
-    if (!url) throw new SourceInputError('Enter a full site address, e.g. https://example.com/listings.');
-    entry = { name: siteSourceName(url), type: 'site', url: url.href, days, everyDays };
-  }
-
+  const entry = buildSourceEntry(raw, rawDays, rawEveryDays, rawType);
   const entries = await getChannelEntries();
-  if (findEntry(entries, entry.name)) throw new SourceInputError('This source is already in the list.');
+  if (findSource(entries, entry.name)) throw new ParserSourceError('duplicate', 'This source is already in the list.');
   entries.push(entry);
   await saveChannelEntries(entries);
   return entries.map(item => item.name);
@@ -108,7 +45,7 @@ export const addChannel = async (raw: string, rawDays: unknown, rawEveryDays?: u
 // first scan for the period chosen then. Listings already on the site stay.
 export const removeChannel = async (raw: string) => {
   const all = await getChannelEntries();
-  const target = findEntry(all, raw);
+  const target = findSource(all, raw);
   const entries = all.filter(item => item !== target);
   await saveChannelEntries(entries);
   if (target) await forgetChannel(target.name);
@@ -118,8 +55,8 @@ export const removeChannel = async (raw: string) => {
 // Checkbox and frequency in the admin tab: only checked sources are updated.
 export const updateChannel = async (raw: string, patch: { enabled?: unknown; everyDays?: unknown }) => {
   const entries = await getChannelEntries();
-  const entry = findEntry(entries, raw);
-  if (!entry) throw new SourceInputError('Source not found.');
+  const entry = findSource(entries, raw);
+  if (!entry) throw new ParserSourceError('notFound', 'Source not found.');
   if (patch.enabled !== undefined) entry.enabled = patch.enabled !== false;
   if (patch.everyDays !== undefined) entry.everyDays = parseEveryDays(patch.everyDays);
   await saveChannelEntries(entries);
@@ -186,24 +123,4 @@ export const startImport = async (mode: 'manual' | 'scheduled' = 'manual') => {
     void runImport({ onlyDue: mode === 'scheduled' }).catch(error => console.error('[Parser] run failed:', error));
   }
   return true;
-};
-
-/**
- * Local automatic runs: while the API process is up, once an hour the due sources are updated.
- * On Cloud Run the job is started by Cloud Scheduler instead (npm run telegram:import), so this stays off there.
- * PARSER_SCHEDULE=off disables it.
- */
-export const startParserScheduler = () => {
-  if (JOB_NAME || process.env.PARSER_SCHEDULE === 'off') return;
-  const tick = async () => {
-    try {
-      const [entries, states, run] = await Promise.all([getChannelEntries(), getChannelStates(), getRun()]);
-      if (run?.running || !entries.some(entry => isDue(entry, states[entry.name]))) return;
-      if (await startImport('scheduled')) console.log('[Parser] scheduled run started');
-    } catch (error: any) {
-      console.error('[Parser] scheduler:', error.message);
-    }
-  };
-  setTimeout(() => void tick(), 60_000);
-  setInterval(() => void tick(), SCHEDULER_TICK_MS);
 };

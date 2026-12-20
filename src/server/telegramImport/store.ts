@@ -12,10 +12,11 @@ const IMPORT = adminDb.collection('telegram_import');
 const POSTS = adminDb.collection('telegram_posts');
 const BATCH_LIMIT = 400;
 
-export type SourceType = 'telegram' | 'site';
 // A parser source: a Telegram channel (name = username) or a web page (name = site_..., url = the page).
-export type ChannelEntry = { name: string; type?: SourceType; url?: string; days?: number; everyDays?: number; enabled?: boolean };
-export type ChannelState = { lastId: number; posts: number; scannedAt?: string };
+export type { ParserSourceType as SourceType, ParserSourceEntry as ChannelEntry } from '../../utils/parserSources';
+import { isRunAlive, type ParserSourceEntry as ChannelEntry } from '../../utils/parserSources';
+export type { ParserSourceState as ChannelState } from '../../utils/parserSources';
+import type { ParserSourceState as ChannelState } from '../../utils/parserSources';
 export type UploadedEntry = { collection: string; docId: string; uploadedAt: string };
 export type StoredPost = { post: TelegramPost; pass1?: Pass1; pass2?: Pass2; uploaded?: UploadedEntry };
 export type ImportSummary = {
@@ -34,6 +35,9 @@ export type ImportRun = {
   cancelRequested?: boolean;
   // manual: the admin button, every checked source; scheduled: only the sources whose turn has come.
   mode?: 'manual' | 'scheduled';
+  // Set by the Update button when the import cannot start right away (live site): the next check on the
+  // owner's computer runs it.
+  requestedAt?: string;
   finishedAt?: string;
   ok?: boolean;
   error?: string;
@@ -88,11 +92,8 @@ export const getRun = async (): Promise<ImportRun | null> => ((await IMPORT.doc(
 
 export const saveRun = (run: Partial<ImportRun>) => IMPORT.doc('run').set(clean(run), { merge: true });
 
-// A running import writes heartbeatAt with its log; a run silent for this long has died (closed terminal,
-// crashed job) and no longer blocks a new one.
-const DEAD_RUN_MS = 5 * 60 * 1000;
-const isAlive = (run: ImportRun | undefined) => Boolean(run?.running
-  && Date.now() - Date.parse(run.heartbeatAt || run.startedAt) < DEAD_RUN_MS);
+// A running import writes heartbeatAt with its log; a silent run has died (closed terminal, sleeping computer).
+const isAlive = (run: ImportRun | undefined) => isRunAlive(run);
 
 export const claimRun = async (mode: 'manual' | 'scheduled' = 'scheduled'): Promise<boolean> => adminDb.runTransaction(async transaction => {
   const reference = IMPORT.doc('run');

@@ -1,6 +1,7 @@
 @echo off
-rem Scheduled Telegram import on this computer (Windows Task Scheduler, every 3 hours).
-rem Runs one import (collect -> Gemini -> upload to the site, status "moderation") and appends to logs\telegram-import.log.
+rem Parser check on this computer (Windows Task Scheduler "BaliBase Telegram Import", every 3 hours while it is on).
+rem Runs an import only when a source is due or Update was pressed on the site; otherwise exits at once.
+rem Output goes to logs\telegram-import.log.
 cd /d "%~dp0.."
 if not exist logs mkdir logs
 echo ===== %date% %time% ===== >> "logs\telegram-import.log"

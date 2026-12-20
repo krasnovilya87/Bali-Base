@@ -10,6 +10,7 @@ import {
   setTelegramImportChannelEnabled,
   startTelegramImport,
   stopTelegramImport,
+  PARSER_SOURCE_ERROR_PREFIX,
   TELEGRAM_IMPORT_API_UNAVAILABLE,
   type TelegramImportSection,
   type TelegramImportStatus
@@ -48,6 +49,7 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
 
   const errorText = useCallback((requestError: unknown) => {
     const message = requestError instanceof Error ? requestError.message : String(requestError);
+    if (message.startsWith(PARSER_SOURCE_ERROR_PREFIX)) return tr(`admin.telegram.error.${message.slice(PARSER_SOURCE_ERROR_PREFIX.length)}`);
     return message === TELEGRAM_IMPORT_API_UNAVAILABLE ? tr('admin.telegram.localOnly') : message;
   }, [tr]);
 
@@ -65,16 +67,16 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
   }, [refresh]);
 
   useEffect(() => {
-    if (!status?.running) return undefined;
+    if (!status?.running && !status?.requestedAt) return undefined;
     const timer = window.setInterval(() => void refresh(), POLL_MS);
     return () => window.clearInterval(timer);
-  }, [status?.running, refresh]);
+  }, [status?.running, status?.requestedAt, refresh]);
 
-  const runAction = async (action: () => Promise<unknown>, message: string) => {
+  const runAction = async (action: () => Promise<unknown>, message: string | ((result: unknown) => string)) => {
     setBusy(true);
     try {
-      await action();
-      showToast?.(message);
+      const result = await action();
+      showToast?.(typeof message === 'function' ? message(result) : message);
       await refresh();
     } catch (requestError) {
       const message = errorText(requestError);
@@ -129,6 +131,11 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
           <p className="mt-3 text-xs font-bold text-[#FF7A50]">{tr(`admin.telegram.step.${status.step}`)}</p>
         )}
         <p className="mt-2 text-[11px] text-gray-400 font-semibold">{tr('admin.telegram.scheduleHint')}</p>
+        {!status?.running && status?.requestedAt && (
+          <p className="mt-2 text-xs font-bold text-[#FF7A50]">
+            {tr('admin.telegram.requested').replace('{date}', formatScanDate(status.requestedAt))}
+          </p>
+        )}
         {status?.available && status.telegramAvailable === false && (
           <p className="mt-2 text-xs font-semibold text-amber-600">{tr('admin.telegram.telegramMissing')}</p>
         )}
@@ -183,23 +190,23 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
             </button>
             <button
               type="button"
-              onClick={() => void runAction(startTelegramImport, tr('admin.telegram.started'))}
-              disabled={disabled || !checkedCount}
+              onClick={() => void runAction(startTelegramImport, result => tr(result === 'queued' ? 'admin.telegram.queued' : 'admin.telegram.started'))}
+              disabled={disabled || !checkedCount || Boolean(status?.requestedAt)}
               title={checkedCount ? undefined : tr('admin.telegram.nothingChecked')}
               className="h-10 px-4 rounded-full bg-[#FF7A50] text-white text-xs font-extrabold flex items-center gap-1.5 hover:bg-[#F0693F] transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <RefreshCw className={`w-4 h-4 ${status?.running ? 'animate-spin' : ''}`} />
               {status?.running ? tr('admin.telegram.running') : tr('admin.telegram.update')}
             </button>
-            {status?.running && (
+            {(status?.running || status?.requestedAt) && (
               <button
                 type="button"
-                onClick={() => void runAction(stopTelegramImport, tr('admin.telegram.stopRequested'))}
+                onClick={() => void runAction(stopTelegramImport, tr(status.running ? 'admin.telegram.stopRequested' : 'admin.telegram.requestCancelled'))}
                 disabled={busy || status.stopping}
                 className="h-10 px-4 rounded-full bg-[#1E293B] text-white text-xs font-extrabold flex items-center gap-1.5 hover:bg-black transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                {status.stopping ? tr('admin.telegram.stopping') : tr('admin.telegram.stop')}
+                {status.stopping ? tr('admin.telegram.stopping') : status.running ? tr('admin.telegram.stop') : tr('admin.telegram.cancelRequest')}
               </button>
             )}
           </div>
