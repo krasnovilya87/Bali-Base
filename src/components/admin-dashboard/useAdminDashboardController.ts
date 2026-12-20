@@ -11,6 +11,7 @@ import { uniqueDocumentIdFromTitle } from '../../utils/documentIds';
 import { GooglePlacesQuotaAdminStats, loadGooglePlacesQuotaAdminStats } from '../../utils/googlePlacesQuota';
 import { GoogleUsageStats, loadGoogleUsageStats } from '../../utils/googleUsageClient';
 import { addNearbySpotsForApproval } from '../../utils/approvalNearbySpots';
+import { loadParserAutoApprove, setParserAutoApprove } from '../../utils/telegramImportClient';
 import {
   readSupportTickets,
   SUPPORT_TICKETS_UPDATED_EVENT,
@@ -973,10 +974,9 @@ export function useAdminDashboardController({
   };
 
   // Listing Approved controls
-  // Approves the whole queue one by one; nearby spots follow the same quota guard as single approval.
-  const handleApproveAllModeration = async () => {
-    if (!moderationItems.length || approveAllProgress) return;
-    const queue = [...moderationItems];
+  // Approves a queue one by one; nearby spots follow the same quota guard as single approval.
+  const approveQueue = async (queue: Listing[]) => {
+    if (!queue.length || approveAllProgress) return;
     let approved = 0;
     let failed = 0;
     let nearbySkipped = 0;
@@ -999,6 +999,34 @@ export function useAdminDashboardController({
       + (nearbySkipped ? ` Nearby places skipped: ${nearbySkipped}.` : ''));
     // Each save updated local state from the same snapshot; reload to show the real queue.
     setTimeout(() => window.location.reload(), 1500);
+  };
+
+  const handleApproveAllModeration = () => approveQueue([...moderationItems]);
+
+  // Listings made by people that passed every AI moderation check; parser listings are not AI-checked.
+  const isParserListing = (listing: Listing) => listing.importSource === 'telegram' || listing.importSource === 'site';
+  const moderationItemsAiPassed = moderationItems.filter(item => !isParserListing(item)
+    && item.aiModeration?.status === 'passed'
+    && (item.aiModeration.checks || []).every(check => check.passed));
+  const handleApproveAiPassedModeration = () => approveQueue([...moderationItemsAiPassed]);
+
+  // Auto-approve switch for parser listings, kept in telegram_import/config. Turning it on also publishes the
+  // parser listings already waiting in the queue.
+  const [parserAutoApprove, setParserAutoApproveState] = useState(false);
+  useEffect(() => {
+    loadParserAutoApprove().then(setParserAutoApproveState).catch(() => undefined);
+  }, []);
+  const handleToggleParserAutoApprove = async () => {
+    const next = !parserAutoApprove;
+    try {
+      await setParserAutoApprove(next);
+      setParserAutoApproveState(next);
+      showToast(tr(next ? 'admin.moderation.autoApproveOn' : 'admin.moderation.autoApproveOff'));
+      if (next) await approveQueue(moderationItems.filter(isParserListing));
+    } catch (err) {
+      console.error('Failed to change auto-approve', err);
+      showToast(tr('admin.moderation.autoApproveFailed'));
+    }
   };
 
   const buildApprovedListing = (matched: Listing): Listing => ({
@@ -1147,6 +1175,10 @@ export function useAdminDashboardController({
     handleDeleteAllModeration,
     handleDeleteModerationWithoutPhotos,
     handleApproveAllModeration,
+    moderationItemsAiPassed,
+    handleApproveAiPassedModeration,
+    parserAutoApprove,
+    handleToggleParserAutoApprove,
     approveAllProgress,
     handleApprove,
     handleOpenReject,

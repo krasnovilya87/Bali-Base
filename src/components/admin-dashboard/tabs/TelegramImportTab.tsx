@@ -20,7 +20,7 @@ type TelegramImportTabProps = {
   showToast?: (message: string) => void;
 };
 
-const SECTIONS: TelegramImportSection[] = ['ads', 'services', 'afisha', 'life'];
+const SECTIONS: TelegramImportSection[] = ['housing', 'transport', 'investments', 'services', 'ads', 'afisha', 'life'];
 const STOPPED_BY_ADMIN = 'Stopped by admin'; // same text as the server's run error
 const POLL_MS = 3000;
 const DEFAULT_SCAN_DAYS = 30;

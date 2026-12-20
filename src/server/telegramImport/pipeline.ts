@@ -9,6 +9,7 @@ import { DEFAULT_FIRST_DAYS, collectChannel, connectTelegram, downloadPhotos, is
 import { isDue } from './schedule';
 import { collectSite, downloadPhotoUrls } from './siteCollector';
 import {
+  PROPERTY_SECTIONS,
   SECTIONS,
   buildListing,
   extractContacts,
@@ -28,6 +29,7 @@ import {
 import {
   STOPPED_BY_ADMIN,
   getChannelEntries,
+  getAutoApprove,
   getChannelStates,
   isStopRequested,
   loadPostKeys,
@@ -121,10 +123,11 @@ const uploadListings = async (
   listings: Listing[],
   uploaded: Record<string, UploadedEntry>,
   log: (line: string) => void,
-  checkStop: StopCheck
+  checkStop: StopCheck,
+  autoApprove: boolean
 ): Promise<ImportSummary> => {
   const summary: ImportSummary = {
-    created: { ads: 0, services: 0, afisha: 0, life: 0 },
+    created: { ads: 0, services: 0, afisha: 0, life: 0, housing: 0, transport: 0, investments: 0 },
     reposts: 0,
     removed: 0,
     skipped: 0,
@@ -160,7 +163,10 @@ const uploadListings = async (
       continue;
     }
 
-    const collection = section === 'services' ? 'services' : 'market';
+    // Same collections as listings created on the site: housing and investments, transport, services, market.
+    const collection = section === 'housing' || section === 'investments' ? 'housing_for_rent_listing'
+      : section === 'transport' ? 'transport_for_rent'
+        : section === 'services' ? 'services' : 'market';
     const reference = adminDb.collection(collection).doc(listing.id);
     const entry: UploadedEntry = { collection, docId: listing.id, uploadedAt: new Date().toISOString() };
     try {
@@ -189,7 +195,7 @@ const uploadListings = async (
         summary.photoErrors += listing.photoUrls?.length || listing.photoIds.length;
         log(`photos of ${listing.id}: ${error.message}`);
       }
-      if (section === 'ads' && !images.length) {
+      if ((section === 'ads' || (PROPERTY_SECTIONS as readonly string[]).includes(section)) && !images.length) {
         log(`skip ${listing.id}: no photo could be downloaded`);
         summary.failed += 1;
         continue;
@@ -197,13 +203,14 @@ const uploadListings = async (
       const { photoIds: _photoIds, photoChannel: _photoChannel, photoUrls: _photoUrls, ...doc } = listing;
       await reference.create(JSON.parse(JSON.stringify({
         ...doc,
+        ...(autoApprove ? { status: 'active', isApproved: true, approvedAt: new Date().toISOString() } : {}),
         images,
         pushedAt: listing.createdAt,
         importedAt: new Date().toISOString()
       })));
       await remember(relatedIds, entry);
       summary.created[section] += 1;
-      log(`+ ${section}: ${listing.title} (${images.length} photos)`);
+      log(`+ ${section}${autoApprove ? ' (published)' : ''}: ${listing.title} (${images.length} photos)`);
     } catch (error: any) {
       summary.failed += 1;
       log(`upload failed for ${listing.id}: ${error.message}`);
@@ -294,8 +301,11 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     const schema = getSiteSchema();
     const adsIds = new Set(schema.ads.subcategories.map(item => item.id));
     const groupIds = new Set(schema.ads.subcategories.map(item => item.group).filter(id => !adsIds.has(id)));
+    // Rentals and property sales were rejected before these sections existed: they are sorted again.
+    const NOW_SECTIONS = new Set(['real_estate', 'vehicle_rent']);
     for (const [key, value] of Object.entries(pass1)) {
-      if (value.section === 'ads' && groupIds.has(value.subCategory)) {
+      if ((value.section === 'ads' && groupIds.has(value.subCategory))
+        || (value.section === 'reject' && NOW_SECTIONS.has(value.reject_reason))) {
         delete pass1[key];
         delete pass2[key];
       }
@@ -360,7 +370,7 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
       log('AI daily limit reached on all providers: uploading what is ready, the rest continues on the next run.');
     }
 
-    const bySection: Record<string, Listing[]> = { ads: [], services: [], afisha: [], life: [] };
+    const bySection: Record<string, Listing[]> = Object.fromEntries(SECTIONS.map(section => [section, []]));
     const reasons: Record<string, number> = {};
     for (const { post } of stored) {
       // A post sorted into a section but still without its fields waits for the next run.
@@ -378,7 +388,9 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     stored.forEach(item => {
       if (item.uploaded) uploaded[listingIdForPost(item.post)] = item.uploaded;
     });
-    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop);
+    const autoApprove = await getAutoApprove();
+    if (autoApprove) log('auto-approve is on: new listings are published without moderation');
+    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop, autoApprove);
     log(`done: ${JSON.stringify(summary)}`);
     await flush();
     await saveRun({

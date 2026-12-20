@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, ImageOff, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ImageOff, Rss, ShieldCheck, Sparkles, Trash2, XCircle } from 'lucide-react';
 import { useI18n } from '../../../i18nContext';
 import { AI_MODERATION_RULES } from '../../../utils/aiModerationRules';
 import ListingCard from '../../ListingCard';
@@ -105,6 +105,10 @@ export function ModerationTab(props: AdminTabProps) {
     handleDeleteAllModeration,
     handleDeleteModerationWithoutPhotos,
     handleApproveAllModeration,
+    moderationItemsAiPassed = [],
+    handleApproveAiPassedModeration,
+    parserAutoApprove,
+    handleToggleParserAutoApprove,
     approveAllProgress,
     handleApprove,
     handleOpenReject,
@@ -115,6 +119,37 @@ export function ModerationTab(props: AdminTabProps) {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      <div className="bg-white p-4 rounded-3xl border border-gray-150 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <label className="flex items-start gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(parserAutoApprove)}
+            disabled={Boolean(approveAllProgress)}
+            onChange={() => void handleToggleParserAutoApprove?.()}
+            className="mt-0.5 w-4 h-4 accent-emerald-600 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+          />
+          <span>
+            <span className="flex items-center gap-1.5 text-sm font-extrabold text-gray-800">
+              <Rss className="w-4 h-4 text-emerald-600" />
+              {tr('admin.moderation.autoApprove')}
+            </span>
+            <span className="block text-xs text-gray-400 mt-0.5">{tr('admin.moderation.autoApproveHint')}</span>
+          </span>
+        </label>
+        {moderationItemsAiPassed.length > 0 && !approveAllProgress && (
+          <Del
+            title={tr('admin.moderation.approveAiPassedTitle')}
+            message={tr('admin.moderation.approveAiPassedBody', { count: moderationItemsAiPassed.length })}
+            confirmLabel={tr('admin.moderation.approveAllConfirm')}
+            cancelLabel={tr('common.cancel')}
+            onConfirm={handleApproveAiPassedModeration}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>{tr('admin.moderation.approveAiPassed', { count: moderationItemsAiPassed.length })}</span>
+          </Del>
+        )}
+      </div>
       {moderationItems.length === 0 ? (
         <div className="bg-white p-12 rounded-3xl border border-gray-150 text-center space-y-4 shadow-sm flex flex-col items-center">
           <div className="w-16 h-16 bg-emerald-50 text-emerald-500 rounded-2xl flex items-center justify-center">

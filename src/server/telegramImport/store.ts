@@ -1,5 +1,5 @@
 // Firestore storage of the Telegram import, so it runs the same on the owner's computer and on Cloud Run:
-//   telegram_import/config  { channels: [{ name, type, url, days, everyDays, enabled }] }
+//   telegram_import/config  { channels: [{ name, type, url, days, everyDays, enabled }], autoApprove }
 //                           days = period of the first scan, everyDays = how often the scheduled run updates it
 //   telegram_import/state   { channels: { name: { lastId, posts } } }
 //   telegram_import/run     current or last run: { running, step, startedAt, finishedAt, ok, error, summary, log }
@@ -20,7 +20,7 @@ import type { ParserSourceState as ChannelState } from '../../utils/parserSource
 export type UploadedEntry = { collection: string; docId: string; uploadedAt: string };
 export type StoredPost = { post: TelegramPost; pass1?: Pass1; pass2?: Pass2; uploaded?: UploadedEntry };
 export type ImportSummary = {
-  created: Record<'ads' | 'services' | 'afisha' | 'life', number>;
+  created: Record<'ads' | 'services' | 'afisha' | 'life' | 'housing' | 'transport' | 'investments', number>;
   reposts: number;
   removed: number;
   skipped: number;
@@ -60,6 +60,9 @@ const writeInBatches = async (entries: Array<[FirebaseFirestore.DocumentReferenc
 
 export const getChannelEntries = async (): Promise<ChannelEntry[]> =>
   ((await IMPORT.doc('config').get()).get('channels') || []) as ChannelEntry[];
+
+// Moderation tab switch: parser listings are published at once instead of waiting in moderation.
+export const getAutoApprove = async () => (await IMPORT.doc('config').get()).get('autoApprove') === true;
 
 export const saveChannelEntries = (channels: ChannelEntry[]) => IMPORT.doc('config').set(clean({ channels }), { merge: true });
 

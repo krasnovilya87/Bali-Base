@@ -20,7 +20,7 @@ import {
 } from './parserSources';
 
 export type { ParserSourceType };
-export type TelegramImportSection = 'ads' | 'services' | 'afisha' | 'life';
+export type TelegramImportSection = 'ads' | 'services' | 'afisha' | 'life' | 'housing' | 'transport' | 'investments';
 export type TelegramImportSummary = {
   created: Record<TelegramImportSection, number>;
   reposts: number;
@@ -209,6 +209,13 @@ export const removeTelegramImportChannel = async (channel: string): Promise<stri
     }
   }
   return names;
+};
+
+// Moderation tab switch: parser listings are published at once (the import reads it before uploading).
+export const loadParserAutoApprove = async () => (await getDoc(configRef())).get('autoApprove') === true;
+
+export const setParserAutoApprove = async (autoApprove: boolean) => {
+  await setDoc(configRef(), { autoApprove }, { merge: true });
 };
 
 /** "started": the local computer runs it now; "queued": it runs at the next check on the computer. */

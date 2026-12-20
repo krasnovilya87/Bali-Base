@@ -28,7 +28,9 @@ import { deleteListingFromAiSearch, indexListingForAiSearch } from '../../utils/
 
 const getListingCollection = (listing: Listing) => {
   // Parser posts (Telegram, sites) go to their own moderated collections (see MODERATED_COLLECTIONS in firebase.ts).
-  if (listing.importSource === 'telegram' || listing.importSource === 'site') {
+  // Imported housing, transport and investments live with the ones created on the site.
+  const imported = listing.importSource === 'telegram' || listing.importSource === 'site';
+  if (imported && !['housing', 'transport', 'investments'].includes(listing.category)) {
     return listing.category === 'services' ? SERVICES_COLLECTION : MARKET_COLLECTION;
   }
   return listing.category === 'transport' ? TRANSPORT_FOR_RENT_COLLECTION : LISTINGS_COLLECTION;

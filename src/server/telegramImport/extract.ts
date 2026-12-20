@@ -36,8 +36,12 @@ export type Listing = Record<string, any>;
 const BATCH_PASS1 = 12;
 const BATCH_PASS2 = 6;
 const RATES: Record<string, number> = { USD: 16_500, EUR: 18_000, RUB: 200 };
-export const SECTIONS = ['ads', 'services', 'afisha', 'life'] as const;
-const SECTION_ALIASES: Record<string, string> = { market: 'ads', service: 'services', events: 'afisha', event: 'afisha' };
+export const SECTIONS = ['ads', 'services', 'afisha', 'life', 'housing', 'transport', 'investments'] as const;
+// Sections whose listings live in the housing / transport collections and need photos.
+export const PROPERTY_SECTIONS = ['housing', 'transport', 'investments'] as const;
+const SECTION_ALIASES: Record<string, string> = {
+  market: 'ads', service: 'services', events: 'afisha', event: 'afisha', rent: 'housing', real_estate: 'investments', investment: 'investments'
+};
 
 // ---------- contacts (by code, no model) ----------
 
@@ -120,6 +124,13 @@ const treeText = () => {
   lines.push("LIFE (section 'life') - community posts: vacancies, looking for company, family, sport partners, hobbies, "
     + 'animals (incl. giving away pets), help requests, lost & found, warnings. subCategory ids: '
     + schema.life.subcategories.map(item => `${item.id} (${item.label})`).join(', '));
+  lines.push("HOUSING (section 'housing') - renting OUT a place to live: villa, house, apartment, room, guesthouse (daily, "
+    + 'monthly or yearly rent). subCategory ids: ' + schema.housing.subcategories.map(item => `${item.id} (${item.label})`).join(', '));
+  lines.push("TRANSPORT (section 'transport') - renting OUT a scooter, motorbike or car (rent, not sale). subCategory ids: "
+    + schema.transport.subcategories.map(item => `${item.id} (${item.label})`).join(', '));
+  lines.push("INVESTMENTS (section 'investments') - SELLING real estate (villa, house, apartment, land, commercial property), "
+    + 'a long leasehold of land/property, or a ready business. subCategory ids: '
+    + schema.investments.subcategories.map(item => `${item.id} (${item.label})`).join(', '));
   return lines.join('\n');
 };
 
@@ -128,14 +139,13 @@ const pass1Rules = () => `You sort Telegram posts from Bali expat chats into sec
 ${treeText()}
 
 REJECT (section 'reject') with a short reject_reason in English when the post is:
-- renting or selling real estate (villa, house, room, apartment, land) -> "real_estate"
-- renting out a bike/car/scooter (rent, not sale) -> "vehicle_rent"
-- "buy / looking for / need" requests for items -> "wanted"
+- "buy / looking for / need / rent wanted" requests (items, a villa, a bike...) -> "wanted"
 - currency exchange, crypto, money transfer -> "exchange"
 - an advert for a channel/chat/group, spam, or meaningless/too short text -> "spam"
 - selling by a shop/business many different new goods (not a personal item) -> "shop"
 - anything that fits no section -> "other"
-Note: a business offering a SERVICE goes to services (not reject). Selling a vehicle is market.
+Note: a business offering a SERVICE goes to services (not reject). Selling a vehicle is market; renting one out is
+transport. Renting out a place is housing; selling property, land or a business is investments.
 "Продам X" / "for sale X" about one or a few personal items is ALWAYS market, even if the text is very short
 or the seller also accepts an exchange.
 
@@ -146,6 +156,7 @@ For every post return an object:
  "title": "<short headline, max 60 chars, in the post's language, no emoji, e.g. 'iPhone 14 Pro 256GB'>",
  "price": <number exactly as written, or null>, "currency": "IDR|USD|EUR|RUB|null",
  "price_note": "<'negotiable', 'free', 'from', 'per hour', 'per lesson' or null>",
+ "price_period": "<for housing/transport rent: 'day', 'week', 'month' or 'year' the price is for; else null>",
  "district": "<one of ${JSON.stringify(getSiteSchema().districts)} if the text names the area (Canggu, Ubud...), else null>",
  "language": "<ru|en|id|other: language of the post>"}
 Price rules: "2.5jt" / "2,5 juta" / "2.5 млн" / "2.5 mln" / "2.5🍋" / "2.5 лимона" -> 2500000 IDR; "250k"/"250к"/"250rb" -> 250000 IDR; "$300" -> 300 USD.
@@ -244,6 +255,60 @@ Top-level keys:
 - venueName: name of the place (club, cafe, studio) or null
 - address: address or area text or null
 attributes keys (afisha_start_time as "HH:MM"; afisha_registration_url only a real http link):
+${fieldsText(fields)}`
+    };
+  }
+  if (section === 'housing') {
+    const options = schema.housing.options;
+    return {
+      fields: [],
+      text: `Place for rent, subCategory ${sub}.
+Top-level keys:
+- bedroomsCount: number of bedrooms
+- roomsTotal: number of rooms/units offered (for a guesthouse), else leave out
+- pricePerDay / pricePerMonth: rent in IDR when written for a day / a month (convert "15jt" -> 15000000)
+- listingDepositAmount: deposit in IDR
+- poolType: one of ${list(options.poolType)}
+- kitchenType: one of ${list(options.kitchenType)}
+- territoryType: one of ${list(options.territoryType)}
+- viewType: one of ${list(options.viewType)}
+- cleaningFrequency: one of ${list(options.cleaningFrequency)}
+- internetSpeed: Mb/s number
+- amenities: array of ${list(options.amenities)}
+- extraOptions: array of ${list(options.extraOptions)}
+- address: address or area text or null
+attributes: {}`
+    };
+  }
+  if (section === 'transport') {
+    const options = schema.transport.options;
+    return {
+      fields: [],
+      text: `Vehicle for rent, subCategory ${sub}.
+Top-level keys:
+- vehicleBrand: brand (Honda, Yamaha, Toyota...)
+- vehicleModel: model (PCX, NMAX, Scoopy, Avanza...)
+- vehicleEngineDisplacementCc: engine cc number
+- vehicleModelQuantity: how many such vehicles are offered
+- pricePerDay / pricePerMonth: rent in IDR when written for a day / a month
+- listingDepositAmount: deposit in IDR
+- vehicleTransmission: one of ${list(options.vehicleTransmission)}
+- vehicleFuelType: one of ${list(options.vehicleFuelType)}
+- vehicleDriverOption: one of ${list(options.vehicleDriverOption)}
+- sellerType: one of ${list(options.sellerType)} (company = rental shop)
+- freeDeliveryToAddress: true if free delivery is offered
+- insurance / surfRack / childSeat: true when stated
+attributes: {}`
+    };
+  }
+  if (section === 'investments') {
+    const fields = schema.investments.subcategories.find(candidate => candidate.id === sub)?.fields || [];
+    return {
+      fields,
+      text: `Property or business for sale, subCategory ${sub}.
+Top-level keys:
+- address: address or area text or null
+attributes keys (money in IDR, areas in sqm; "are" = 100 sqm):
 ${fieldsText(fields)}`
     };
   }
@@ -389,7 +454,15 @@ export const priceFromText = (text: string) => {
   return { value, currency, pricePerDay, priceText: currency === 'USD' ? `$${amount}` : `Rp ${amount}` };
 };
 
-const FALLBACK_SUBCATEGORY: Record<string, string> = { ads: 'other_ads', services: 'other_services', afisha: 'afisha_other', life: 'life_other' };
+const FALLBACK_SUBCATEGORY: Record<string, string> = {
+  ads: 'other_ads', services: 'other_services', afisha: 'afisha_other', life: 'life_other',
+  housing: 'entire_place', transport: 'scooters', investments: 'villas'
+};
+const PERIOD_DAYS: Record<string, number> = { day: 1, week: 7, month: 30, year: 365 };
+const positive = (value: unknown) => {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.round(number) : undefined;
+};
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pass1, details: Pass2): { listing?: Listing; reason?: string } => {
@@ -408,15 +481,28 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   const validSubs = (section === 'ads' ? schema.ads.subcategories
     : section === 'services' ? schema.services.subcategories
       : section === 'afisha' ? schema.afisha.subcategories
-        : schema.life.subcategories).map(item => item.id);
+        : section === 'housing' ? schema.housing.subcategories
+          : section === 'transport' ? schema.transport.subcategories
+            : section === 'investments' ? schema.investments.subcategories
+              : schema.life.subcategories).map(item => item.id);
   const sub: string = validSubs.includes(info.subCategory) ? info.subCategory : FALLBACK_SUBCATEGORY[section];
 
   const price = priceIdr(info);
   const isFree = info.price_note === 'free' || info.price === 0;
   if (!hasContact(contacts)) return { reason: 'no_contact' };
-  if (section === 'ads') {
+  const isProperty = (PROPERTY_SECTIONS as readonly string[]).includes(section);
+  if (section === 'ads' || isProperty) {
     if (!post.photoIds.length && !post.photoUrls?.length) return { reason: 'no_photo' };
-    if (!price && !isFree) return { reason: 'no_price' };
+  }
+  if (section === 'ads' && !price && !isFree) return { reason: 'no_price' };
+  // Rent: the price is for the period written in the post; the card shows a daily and a monthly price.
+  let rent: { pricePerDay: number; pricePerMonth?: number } | null = null;
+  if (section === 'housing' || section === 'transport') {
+    const days = PERIOD_DAYS[String(info.price_period || '')] || (section === 'housing' && price >= 3_000_000 ? 30 : 1);
+    const perDay = positive(details.pricePerDay) || (price && days === 1 ? price : price ? Math.round(price / days) : 0);
+    const perMonth = positive(details.pricePerMonth) || (price && days >= 30 ? Math.round(price * 30 / days) : undefined);
+    if (!perDay && !perMonth) return { reason: 'no_price' };
+    rent = { pricePerDay: perDay || Math.round((perMonth || 0) / 30), pricePerMonth: perMonth };
   }
 
   const { fields } = sectionSchema(section, sub);
@@ -493,6 +579,41 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
       serviceLicensed: details.serviceLicensed === true || undefined,
       serviceCertified: details.serviceCertified === true || undefined
     });
+  } else if (section === 'housing') {
+    const options = schema.housing.options;
+    Object.assign(listing, rent, {
+      bedroomsCount: positive(details.bedroomsCount),
+      roomsTotal: positive(details.roomsTotal),
+      listingDepositAmount: positive(details.listingDepositAmount),
+      poolType: pick(details.poolType, options.poolType),
+      kitchenType: pick(details.kitchenType, options.kitchenType),
+      territoryType: pick(details.territoryType, options.territoryType),
+      viewType: pick(details.viewType, options.viewType),
+      cleaningFrequency: pick(details.cleaningFrequency, options.cleaningFrequency),
+      internetSpeed: positive(details.internetSpeed),
+      amenities: pickMany(details.amenities, options.amenities),
+      extraOptions: pickMany(details.extraOptions, options.extraOptions)
+    });
+  } else if (section === 'transport') {
+    const options = schema.transport.options;
+    const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 60) : undefined);
+    Object.assign(listing, rent, {
+      vehicleBrand: text(details.vehicleBrand),
+      vehicleModel: text(details.vehicleModel),
+      vehicleEngineDisplacementCc: positive(details.vehicleEngineDisplacementCc),
+      vehicleModelQuantity: positive(details.vehicleModelQuantity),
+      listingDepositAmount: positive(details.listingDepositAmount),
+      vehicleTransmission: pick(details.vehicleTransmission, options.vehicleTransmission),
+      vehicleFuelType: pick(details.vehicleFuelType, options.vehicleFuelType),
+      vehicleDriverOption: pick(details.vehicleDriverOption, options.vehicleDriverOption),
+      sellerType: pick(details.sellerType, options.sellerType),
+      freeDeliveryToAddress: details.freeDeliveryToAddress === true || undefined,
+      insurance: details.insurance === true || undefined,
+      surfRack: details.surfRack === true || undefined,
+      childSeat: details.childSeat === true || undefined
+    });
+  } else if (section === 'investments') {
+    listing.investmentAttributes = cleanAttributes(details.attributes, fields, null);
   } else if (section === 'afisha') {
     const eventDate = details.eventDate;
     if (typeof eventDate !== 'string' || !DATE_RE.test(eventDate)) return { reason: 'no_event_date' };

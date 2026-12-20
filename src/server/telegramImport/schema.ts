@@ -1,4 +1,5 @@
-// The site's listing fields for the 4 Telegram import sections (market, services, afisha, life), built from
+// The site's listing fields for the parser sections (market, services, afisha, life, housing, transport,
+// investments), built from
 // the same config files the site uses, so the import always fills the current subcategories and options.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import { MARKET_OTHER_BRANDS } from '../../config/marketOtherCatalog';
 import { MARKET_SPORTS_BRANDS } from '../../config/marketSportsCatalog';
 import { ELECTRONICS_BRANDS } from '../../config/electronicsCatalog';
 import { MARKET_TRANSPORT_BRANDS } from '../../config/transportCatalog';
+import { INVESTMENT_SUBTYPES, getInvestmentFields, type InvestmentField } from '../../config/investmentSpecial';
 
 const APP_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -50,8 +52,54 @@ export type SiteSchema = {
   };
   afisha: { common: SchemaField[]; subcategories: Array<{ id: string; label: string; fields: SchemaField[] }> };
   life: { subcategories: Array<{ id: string; label: string; fields: SchemaField[] }> };
+  housing: { subcategories: Array<{ id: string; label: string }>; options: Record<string, string[]> };
+  transport: { subcategories: Array<{ id: string; label: string }>; options: Record<string, string[]> };
+  investments: { subcategories: Array<{ id: string; label: string; fields: SchemaField[] }> };
   districts: string[];
 };
+
+// Housing and transport rentals: subcategories of the create wizard (create-wizard/defaultMenu.ts) and the
+// option values of the Listing fields (types.ts).
+const HOUSING_SUBCATEGORIES = [
+  { id: 'entire_place', label: 'Villa / House (whole place)' },
+  { id: 'private_suite', label: 'Apartment / Suite' },
+  { id: 'private_room', label: 'Room' }
+];
+const HOUSING_OPTIONS: Record<string, string[]> = {
+  poolType: ['none', 'shared', 'private', 'infinity'],
+  kitchenType: ['basic', 'equipped', 'private_basic', 'private_equipped', 'none'],
+  territoryType: ['private', 'shared', 'resort'],
+  viewType: ['rice_fields', 'garden', 'pool', 'ocean', 'jungle'],
+  cleaningFrequency: ['none', 'once_week', '2_times_week', '3_times_week', 'daily'],
+  amenities: ['AC', 'cold_AC', 'smart_tv', 'washing_machine', 'parking', 'workspace', 'spa'],
+  extraOptions: ['pets_allowed', 'quiet_location', 'all_bills_included', 'airport_transfer_included', 'airport_transfer_paid', 'breakfast_included', 'breakfast_paid', 'nanny', 'chef']
+};
+const TRANSPORT_SUBCATEGORIES = [
+  { id: 'scooters', label: 'Scooters' },
+  { id: 'motorcycles', label: 'Motorcycles' },
+  { id: 'cars', label: 'Cars' }
+];
+const TRANSPORT_OPTIONS: Record<string, string[]> = {
+  vehicleTransmission: ['automatic', 'manual'],
+  vehicleFuelType: ['gasoline', 'diesel', 'hybrid', 'electric', 'gas'],
+  vehicleDriverOption: ['with_driver', 'without_driver'],
+  sellerType: ['private', 'company']
+};
+const INVESTMENT_SUBCATEGORIES = [
+  { id: 'villas', label: 'Residential property for sale' },
+  { id: 'commercial_real_estate', label: 'Commercial property for sale' },
+  { id: 'land', label: 'Land plot for sale or lease' },
+  { id: 'business', label: 'Ready business for sale' }
+];
+
+const investmentField = (field: InvestmentField): SchemaField => ({
+  id: field.id,
+  label: field.id.replace(/_/g, ' '),
+  kind: field.type === 'multi' ? 'select' : field.type,
+  multiple: field.type === 'multi' || undefined,
+  unit: field.unitKey?.split('.').pop(),
+  options: field.options?.map(option => ({ value: option.value, label: option.value }))
+});
 
 type RawField = {
   id: string;
@@ -168,6 +216,22 @@ export const getSiteSchema = (): SiteSchema => {
         id: item.id,
         label: item.label,
         fields: (LIFE_FIELDS[item.id] || []).map(field => toField(field as RawField, lifeEn))
+      }))
+    },
+    housing: { subcategories: HOUSING_SUBCATEGORIES, options: HOUSING_OPTIONS },
+    transport: { subcategories: TRANSPORT_SUBCATEGORIES, options: TRANSPORT_OPTIONS },
+    investments: {
+      subcategories: INVESTMENT_SUBCATEGORIES.map(item => ({
+        ...item,
+        fields: [
+          {
+            id: 'investment_subtype',
+            label: 'property / business type',
+            kind: 'select',
+            options: (INVESTMENT_SUBTYPES[item.id] || []).map(option => ({ value: option.value, label: option.value }))
+          },
+          ...getInvestmentFields(item.id).map(investmentField)
+        ]
       }))
     },
     districts: JSON.parse(readFileSync(path.resolve(APP_SRC, '../area.geojson'), 'utf8'))
