@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, RefreshCw, Send, Square, Trash2 } from 'lucide-react';
+import { Globe, Plus, RefreshCw, Send, Square, Trash2 } from 'lucide-react';
 import { useI18n } from '../../../i18nContext';
 import Del from '../../Del';
 import {
   addTelegramImportChannel,
   loadTelegramImportStatus,
   removeTelegramImportChannel,
+  setParserSourceSchedule,
   setTelegramImportChannelEnabled,
   startTelegramImport,
   stopTelegramImport,
@@ -23,6 +24,11 @@ const STOPPED_BY_ADMIN = 'Stopped by admin'; // same text as the server's run er
 const POLL_MS = 3000;
 const DEFAULT_SCAN_DAYS = 30;
 const MAX_SCAN_DAYS = 365;
+const SCHEDULE_DAYS = [1, 2, 3, 7];
+const DEFAULT_EVERY_DAYS = 1;
+
+// "example.com/listings" for a site source.
+const siteLabel = (url = '') => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
 
 // "29.10 14:35" in the admin's local time.
 const formatScanDate = (iso: string) => {
@@ -37,6 +43,7 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
   const [error, setError] = useState('');
   const [channelInput, setChannelInput] = useState('');
   const [scanDays, setScanDays] = useState(String(DEFAULT_SCAN_DAYS));
+  const [everyDays, setEveryDays] = useState(DEFAULT_EVERY_DAYS);
   const [busy, setBusy] = useState(false);
 
   const errorText = useCallback((requestError: unknown) => {
@@ -84,15 +91,15 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
   const handleAdd = () => {
     if (!channelInput.trim() || !scanDaysValid) return;
     void runAction(async () => {
-      await addTelegramImportChannel(channelInput, scanDaysValue);
+      await addTelegramImportChannel(channelInput, scanDaysValue, everyDays);
       setChannelInput('');
     }, tr('admin.telegram.added'));
   };
 
-  const toggleChannel = async (name: string, enabled: boolean) => {
+  const updateSource = async (change: () => Promise<unknown>) => {
     setBusy(true);
     try {
-      await setTelegramImportChannelEnabled(name, enabled);
+      await change();
       await refresh();
     } catch (requestError) {
       setError(errorText(requestError));
@@ -104,6 +111,10 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
   const lastRun = status?.lastRun;
   const checkedCount = status?.channels.filter(channel => channel.enabled).length || 0;
   const disabled = busy || !status?.available || status.running;
+  const scheduleDays = status?.scheduleDays?.length ? status.scheduleDays : SCHEDULE_DAYS;
+  const frequencyOptions = scheduleDays.map(days => (
+    <option key={days} value={days}>{tr(`admin.telegram.frequency.${days}`)}</option>
+  ));
 
   return (
     <div className="space-y-5 animate-fade-in text-left">
@@ -116,6 +127,10 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
         </div>
         {status?.running && status.step && (
           <p className="mt-3 text-xs font-bold text-[#FF7A50]">{tr(`admin.telegram.step.${status.step}`)}</p>
+        )}
+        <p className="mt-2 text-[11px] text-gray-400 font-semibold">{tr('admin.telegram.scheduleHint')}</p>
+        {status?.available && status.telegramAvailable === false && (
+          <p className="mt-2 text-xs font-semibold text-amber-600">{tr('admin.telegram.telegramMissing')}</p>
         )}
         {(error || (status && !status.available)) && (
           <p className="mt-3 text-xs font-semibold text-red-500">{error || `${tr('admin.telegram.unavailable')} ${status?.reason || ''}`}</p>
@@ -146,6 +161,16 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
                 className={`w-14 h-8 text-center text-sm font-bold rounded-full outline-none ${scanDaysValid ? 'text-[#1E293B]' : 'text-red-500'}`}
               />
               <span className="pr-3">{tr('admin.telegram.days')}</span>
+            </label>
+            <label className="h-10 pl-4 pr-2 rounded-full border border-gray-200 flex items-center gap-2 text-[11px] font-bold text-gray-500 focus-within:border-[#FF7A50]">
+              {tr('admin.telegram.frequencyLabel')}
+              <select
+                value={everyDays}
+                onChange={event => setEveryDays(Number(event.target.value))}
+                className="h-8 text-sm font-bold text-[#1E293B] bg-transparent outline-none cursor-pointer"
+              >
+                {frequencyOptions}
+              </select>
             </label>
             <button
               type="button"
@@ -186,17 +211,27 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
                     type="checkbox"
                     checked={channel.enabled}
                     disabled={busy || status.running}
-                    onChange={event => void toggleChannel(channel.name, event.target.checked)}
+                    onChange={event => {
+                      const enabled = event.target.checked;
+                      void updateSource(() => setTelegramImportChannelEnabled(channel.name, enabled));
+                    }}
                     aria-label={tr('admin.telegram.enabledLabel')}
                     className="w-4 h-4 accent-[#FF7A50] shrink-0 cursor-pointer disabled:cursor-not-allowed"
                   />
-                  <Send className="w-4 h-4 text-sky-500 shrink-0" />
-                  <a href={`https://t.me/${channel.name}`} target="_blank" rel="noreferrer" className="text-sm font-bold text-[#1E293B] hover:underline">
-                    @{channel.name}
+                  {channel.type === 'site'
+                    ? <Globe className="w-4 h-4 text-emerald-500 shrink-0" aria-label={tr('admin.telegram.typeSite')} />
+                    : <Send className="w-4 h-4 text-sky-500 shrink-0" aria-label={tr('admin.telegram.typeTelegram')} />}
+                  <a
+                    href={channel.url || `https://t.me/${channel.name}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm font-bold text-[#1E293B] hover:underline truncate max-w-[220px]"
+                  >
+                    {channel.type === 'site' ? siteLabel(channel.url) : `@${channel.name}`}
                   </a>
                   <span className="flex flex-col text-[11px] text-gray-400 font-semibold leading-tight">
                     <span>
-                      {channel.lastMessageId
+                      {channel.scannedAt || channel.lastMessageId
                         ? `${tr('admin.telegram.posts').replace('{count}', String(channel.posts))} · ${tr('admin.telegram.period').replace('{days}', String(channel.firstScanDays))}`
                         : tr('admin.telegram.firstScan').replace('{days}', String(channel.firstScanDays))}
                     </span>
@@ -204,18 +239,31 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
                       {channel.scannedAt
                         ? tr('admin.telegram.scannedAt').replace('{date}', formatScanDate(channel.scannedAt))
                         : tr('admin.telegram.notScanned')}
+                      {channel.nextRunAt && ` · ${tr('admin.telegram.nextRun').replace('{date}', formatScanDate(channel.nextRunAt))}`}
                     </span>
                   </span>
+                  <select
+                    value={channel.everyDays || DEFAULT_EVERY_DAYS}
+                    disabled={busy || status.running}
+                    onChange={event => {
+                      const days = Number(event.target.value);
+                      void updateSource(() => setParserSourceSchedule(channel.name, days));
+                    }}
+                    aria-label={tr('admin.telegram.frequencyLabel')}
+                    className="ml-auto h-8 px-2 rounded-full border border-gray-200 text-[11px] font-bold text-gray-500 bg-white outline-none cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {frequencyOptions}
+                  </select>
                   {status.running || busy ? (
-                    <span className="ml-auto p-2 text-gray-300" aria-hidden="true"><Trash2 className="w-4 h-4" /></span>
+                    <span className="p-2 text-gray-300" aria-hidden="true"><Trash2 className="w-4 h-4" /></span>
                   ) : (
                     <Del
-                      title={tr('admin.telegram.removeTitle').replace('{channel}', `@${channel.name}`)}
+                      title={tr('admin.telegram.removeTitle').replace('{channel}', channel.type === 'site' ? siteLabel(channel.url) : `@${channel.name}`)}
                       message={tr('admin.telegram.removeBody')}
                       confirmLabel={tr('admin.telegram.remove')}
                       cancelLabel={tr('common.cancel')}
                       onConfirm={() => void runAction(() => removeTelegramImportChannel(channel.name), tr('admin.telegram.removed'))}
-                      className="ml-auto p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition cursor-pointer"
+                      className="p-2 rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 transition cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Del>

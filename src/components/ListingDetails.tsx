@@ -1069,7 +1069,7 @@ export default function ListingDetails({
 
   // Imported Telegram posts have no WhatsApp number: the buttons open Telegram or WhatsApp with a ready
   // message and a link to the listing on this site. The user picks the recipient in the app.
-  const hasContactButtons = listing.importSource === 'telegram' || Boolean(listing.telegramUsername);
+  const hasContactButtons = listing.importSource === 'telegram' || listing.importSource === 'site' || Boolean(listing.telegramUsername);
   const openImportedMessage = (channel: 'telegram' | 'whatsapp') => {
     // The prefilled message is always in English, like the WhatsApp booking message.
     const intro = `Bali Base. Hello! I am writing about your listing: ${listing.title}.`;

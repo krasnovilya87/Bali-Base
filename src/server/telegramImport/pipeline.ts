@@ -1,11 +1,13 @@
-// One Telegram import run: collect new posts -> Gemini (only posts not processed yet) -> build listings ->
+// One parser run: collect new posts (Telegram channels, web pages) -> AI (only posts not processed yet) -> build listings ->
 // upload photos (ImageKit) and listings (Firestore, status "moderation"). Progress goes to telegram_import/run,
 // so the admin tab shows it whether the run happens in the API process or in a Cloud Run job.
 import type { TelegramClient } from 'telegram';
 import { adminDb } from '../firebaseAdmin';
 import { uploadImageBufferToImageKit } from '../imageUpload/routes';
 import { getSiteSchema } from './schema';
-import { DEFAULT_FIRST_DAYS, collectChannel, connectTelegram, downloadPhotos } from './collector';
+import { DEFAULT_FIRST_DAYS, collectChannel, connectTelegram, downloadPhotos, isTelegramConfigured } from './collector';
+import { isDue } from './schedule';
+import { collectSite, downloadPhotoUrls } from './siteCollector';
 import {
   SECTIONS,
   buildListing,
@@ -13,6 +15,7 @@ import {
   GeminiQuotaExhausted,
   ImportStopped,
   hasContact,
+  listingIdForPost,
   mergeReposts,
   runPass1,
   runPass2,
@@ -27,6 +30,7 @@ import {
   getChannelEntries,
   getChannelStates,
   isStopRequested,
+  loadPostKeys,
   loadPosts,
   savePass,
   savePosts,
@@ -43,7 +47,7 @@ const DRY_RUN = process.env.TELEGRAM_IMPORT_DRY_RUN === 'true';
 const LOG_LIMIT = 300;
 const LOG_FLUSH_MS = 2000;
 const HEARTBEAT_MS = 60_000;
-export const GEMINI_LIMIT_NOTE = 'Gemini daily limit reached: the rest will be processed by the next run.';
+export const GEMINI_LIMIT_NOTE = 'AI daily limit reached: the rest will be processed by the next run.';
 
 const createLogger = () => {
   const lines: string[] = [];
@@ -51,12 +55,12 @@ const createLogger = () => {
   const flush = async () => {
     timer = null;
     await saveRun({ log: lines.slice(-LOG_LIMIT), heartbeatAt: new Date().toISOString() })
-      .catch(error => console.error('[Telegram import] log write failed:', error));
+      .catch(error => console.error('[Parser] log write failed:', error));
   };
   const log = (line: string) => {
     const clean = line.replace(/\r/g, '').trimEnd();
     if (!clean) return;
-    console.log(`[Telegram import] ${clean}`);
+    console.log(`[Parser] ${clean}`);
     lines.push(`${new Date().toISOString().slice(11, 19)} ${clean}`);
     if (!timer) timer = setTimeout(() => void flush(), LOG_FLUSH_MS);
   };
@@ -71,7 +75,7 @@ const createLogger = () => {
 
 const setStep = (step: string) => saveRun({ step });
 
-const listingKey = (listingId: string) => listingId.replace(/^tg-/, '');
+const listingKey = (listingId: string) => listingId.replace(/^(tg|site)-/, '');
 const listingIdFromUrl = (url: string) => {
   const match = url.match(/t\.me\/([^/]+)\/(\d+)/);
   return match ? `tg-${match[1]}-${match[2]}` : '';
@@ -88,7 +92,7 @@ const removeDuplicates = async (entries: UploadedEntry[], summary: ImportSummary
   if (!existing.length) return null;
   const keeper = existing.find(item => item.snapshot.get('status') === 'active') || existing[0];
   for (const item of existing) {
-    if (item === keeper || item.snapshot.get('importSource') !== 'telegram') continue;
+    if (item === keeper || !['telegram', 'site'].includes(item.snapshot.get('importSource'))) continue;
     if (DRY_RUN) {
       log(`[dry run] would remove duplicate ${item.entry.docId} (keep ${keeper.entry.docId})`);
       summary.removed += 1;
@@ -105,8 +109,15 @@ const removeDuplicates = async (entries: UploadedEntry[], summary: ImportSummary
   return keeper.entry;
 };
 
+type ClientGetter = () => Promise<TelegramClient>;
+
+// Photos of a listing: from Telegram messages, or from the image URLs of a web page.
+const listingPhotos = async (getClient: ClientGetter, listing: Listing) => (listing.photoUrls?.length
+  ? downloadPhotoUrls(listing.photoUrls)
+  : downloadPhotos(await getClient(), listing.photoChannel, listing.photoIds));
+
 const uploadListings = async (
-  client: TelegramClient,
+  getClient: ClientGetter,
   listings: Listing[],
   uploaded: Record<string, UploadedEntry>,
   log: (line: string) => void,
@@ -159,14 +170,14 @@ const uploadListings = async (
         continue;
       }
       if (DRY_RUN) {
-        const photos = await downloadPhotos(client, listing.photoChannel, listing.photoIds).catch(() => []);
-        log(`[dry run] would create ${section}: ${listing.title} (${photos.length}/${listing.photoIds.length} photos downloaded)`);
+        const photos = await listingPhotos(getClient, listing).catch(() => []);
+        log(`[dry run] would create ${section}: ${listing.title} (${photos.length} photos downloaded)`);
         summary.created[section] += 1;
         continue;
       }
       const images: string[] = [];
       try {
-        for (const photo of await downloadPhotos(client, listing.photoChannel, listing.photoIds)) {
+        for (const photo of await listingPhotos(getClient, listing)) {
           try {
             images.push(await uploadImageBufferToImageKit(photo.buffer, `${listing.photoChannel}_${photo.id}.jpg`, IMAGE_FOLDER));
           } catch (error: any) {
@@ -175,7 +186,7 @@ const uploadListings = async (
           }
         }
       } catch (error: any) {
-        summary.photoErrors += listing.photoIds.length;
+        summary.photoErrors += listing.photoUrls?.length || listing.photoIds.length;
         log(`photos of ${listing.id}: ${error.message}`);
       }
       if (section === 'ads' && !images.length) {
@@ -183,7 +194,7 @@ const uploadListings = async (
         summary.failed += 1;
         continue;
       }
-      const { photoIds: _photoIds, photoChannel: _photoChannel, ...doc } = listing;
+      const { photoIds: _photoIds, photoChannel: _photoChannel, photoUrls: _photoUrls, ...doc } = listing;
       await reference.create(JSON.parse(JSON.stringify({
         ...doc,
         images,
@@ -205,26 +216,68 @@ const checkStop: StopCheck = async () => {
   if (await isStopRequested()) throw new ImportStopped(STOPPED_BY_ADMIN);
 };
 
-export const runImport = async () => {
+// Posts of several sources taken in turns (a, b, c, a, b, c ...), so when the free AI quota runs out
+// every source got its share and the next run continues with the rest.
+const interleaveBySource = (posts: TelegramPost[]) => {
+  const queues = new Map<string, TelegramPost[]>();
+  posts.forEach(post => queues.set(post.channel, [...(queues.get(post.channel) || []), post]));
+  const result: TelegramPost[] = [];
+  const lists = [...queues.values()];
+  for (let index = 0; result.length < posts.length; index += 1) {
+    lists.forEach(list => { if (list[index]) result.push(list[index]); });
+  }
+  return result;
+};
+
+const sameText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
+
+export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {}) => {
   const { log, flush } = createLogger();
   let client: TelegramClient | null = null;
+  // Telegram is connected only when a Telegram source or photo actually needs it.
+  const getClient: ClientGetter = async () => {
+    if (!client) client = await connectTelegram();
+    return client;
+  };
   // The run is alive while it writes heartbeatAt; the admin tab and the lock rely on it.
   const heartbeat = setInterval(() => void saveRun({ heartbeatAt: new Date().toISOString() }).catch(() => undefined), HEARTBEAT_MS);
   try {
-    // Only channels checked in the admin tab are updated; the others and their posts are left untouched.
+    // Only sources checked in the admin tab are used; the others and their posts are left untouched.
     const channels = (await getChannelEntries()).filter(entry => entry.enabled !== false);
-    if (!channels.length) throw new Error('Check at least one channel to update.');
+    if (!channels.length) throw new Error('Check at least one source to update.');
     const enabledNames = new Set(channels.map(entry => entry.name));
+    const states = await getChannelStates();
+    // The scheduled run reads only the sources whose turn has come; posts collected earlier are still processed.
+    const toCollect = onlyDue ? channels.filter(entry => isDue(entry, states[entry.name])) : channels;
+    log(onlyDue
+      ? `scheduled run: ${toCollect.length} of ${channels.length} sources are due`
+      : `manual run: ${channels.length} sources`);
 
     await setStep('collect');
-    client = await connectTelegram();
-    const states = await getChannelStates();
-    for (const { name, days } of channels) {
+    const telegramReady = isTelegramConfigured();
+    for (const entry of toCollect) {
       await checkStop();
+      const { name, days } = entry;
       const previous = states[name] || { lastId: 0, posts: 0 };
-      const { posts, lastId } = await collectChannel(client, name, previous.lastId, days || DEFAULT_FIRST_DAYS, log);
-      if (posts.length) await savePosts(posts);
-      await saveChannelState(name, { lastId, posts: previous.posts + posts.length, scannedAt: new Date().toISOString() });
+      try {
+        if (entry.type === 'site') {
+          const posts = await collectSite(name, entry.url || '', days || DEFAULT_FIRST_DAYS, await loadPostKeys(name), log);
+          if (posts.length) await savePosts(posts);
+          await saveChannelState(name, { lastId: 0, posts: previous.posts + posts.length, scannedAt: new Date().toISOString() });
+        } else {
+          if (!telegramReady) {
+            log(`@${name}: skipped, Telegram keys are not set on the server`);
+            continue;
+          }
+          const { posts, lastId } = await collectChannel(await getClient(), name, previous.lastId, days || DEFAULT_FIRST_DAYS, log);
+          if (posts.length) await savePosts(posts);
+          await saveChannelState(name, { lastId, posts: previous.posts + posts.length, scannedAt: new Date().toISOString() });
+        }
+      } catch (error: any) {
+        if (error instanceof ImportStopped) throw error;
+        // One broken source (site down, channel renamed) does not stop the others.
+        log(`${entry.type === 'site' ? entry.url : `@${name}`}: ${error.message}`);
+      }
     }
 
     await setStep('extract');
@@ -248,25 +301,40 @@ export const runImport = async () => {
       }
     }
 
-    // Posts without text or without any contact are decided without the model.
+    // Posts decided without the model: no text, no contact, or the same text as a post already answered
+    // (reposts are frequent in chats; their answers are copied instead of asking the AI again).
+    const answeredByText = new Map<string, string>();
+    stored.forEach(({ post }) => {
+      if (pass1[post.key]) answeredByText.set(sameText(post.text), post.key);
+    });
     const quick: Record<string, Pass1> = {};
+    const copied2: Record<string, Pass2> = {};
     for (const { post } of stored) {
       if (pass1[post.key]) continue;
+      const twin = answeredByText.get(sameText(post.text));
       if (post.text.trim().length < 15) quick[post.key] = { section: 'reject', reject_reason: 'no_text' };
       else if (!hasContact(contactsByKey.get(post.key)!)) quick[post.key] = { section: 'reject', reject_reason: 'no_contact' };
+      else if (twin) {
+        quick[post.key] = pass1[twin];
+        if (pass2[twin]) copied2[post.key] = pass2[twin];
+      }
     }
     if (Object.keys(quick).length) {
       await savePass('pass1', quick);
       Object.assign(pass1, quick);
     }
+    if (Object.keys(copied2).length) {
+      await savePass('pass2', copied2);
+      Object.assign(pass2, copied2);
+    }
 
-    // Only posts of current channels within each channel's period go to Gemini.
+    // Only posts of current sources within each source's period go to the AI.
     const periodStart = new Map(channels.map(({ name, days }) => [name, Date.now() - (days || DEFAULT_FIRST_DAYS) * 86_400_000]));
     const inPeriod = (post: TelegramPost) => Date.parse(post.date) >= (periodStart.get(post.channel) ?? Infinity);
 
     let quotaHit = false;
     try {
-      const todo1 = stored.map(item => item.post).filter(post => !pass1[post.key] && inPeriod(post));
+      const todo1 = interleaveBySource(stored.map(item => item.post).filter(post => !pass1[post.key] && inPeriod(post)));
       log(`posts: ${stored.length}, pass 1 to do: ${todo1.length}`);
       if (todo1.length) {
         await runPass1(todo1, async batch => {
@@ -274,9 +342,9 @@ export const runImport = async () => {
           Object.assign(pass1, batch);
         }, log, checkStop);
       }
-      const todo2 = stored.map(item => item.post)
+      const todo2 = interleaveBySource(stored.map(item => item.post)
         .filter(post => inPeriod(post) && pass1[post.key] && !pass2[post.key]
-          && (SECTIONS as readonly string[]).includes(pass1[post.key].section))
+          && (SECTIONS as readonly string[]).includes(pass1[post.key].section)))
         .map(post => ({ ...post, section: pass1[post.key].section, subCategory: pass1[post.key].subCategory || '' }));
       log(`pass 2 to do: ${todo2.length}`);
       if (todo2.length) {
@@ -287,9 +355,9 @@ export const runImport = async () => {
       }
     } catch (error) {
       if (!(error instanceof GeminiQuotaExhausted)) throw error;
-      // Answers so far are saved; the rest is processed by the next run (the quota resets daily).
+      // Answers so far are saved; the rest is processed by the next run (the quotas reset daily).
       quotaHit = true;
-      log('Gemini daily limit reached: uploading what is ready, the rest continues on the next run.');
+      log('AI daily limit reached on all providers: uploading what is ready, the rest continues on the next run.');
     }
 
     const bySection: Record<string, Listing[]> = { ads: [], services: [], afisha: [], life: [] };
@@ -308,9 +376,9 @@ export const runImport = async () => {
     await setStep('upload');
     const uploaded: Record<string, UploadedEntry> = {};
     stored.forEach(item => {
-      if (item.uploaded) uploaded[`tg-${item.post.key}`] = item.uploaded;
+      if (item.uploaded) uploaded[listingIdForPost(item.post)] = item.uploaded;
     });
-    const summary = await uploadListings(client, listings, uploaded, log, checkStop);
+    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop);
     log(`done: ${JSON.stringify(summary)}`);
     await flush();
     await saveRun({
@@ -331,6 +399,6 @@ export const runImport = async () => {
     return null;
   } finally {
     clearInterval(heartbeat);
-    await client?.disconnect().catch(() => undefined);
+    await (client as TelegramClient | null)?.disconnect().catch(() => undefined);
   }
 };

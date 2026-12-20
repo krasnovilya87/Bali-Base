@@ -1,4 +1,5 @@
-// Entry point of the Cloud Run job (and of the scheduled import): one full Telegram import run.
+// Entry point of the Cloud Run job (and of the scheduled import): one parser run.
+// Started by Cloud Scheduler it updates only the sources whose turn has come; started by the admin button, all checked ones.
 //   npm run telegram:import
 import '../env';
 import { runImport } from './pipeline';
@@ -8,14 +9,14 @@ import { claimRun, getRun } from './store';
 const current = await getRun();
 const claimedByButton = current?.running && current.step === 'queued';
 if (!claimedByButton && !(await claimRun())) {
-  console.log('[Telegram import] another run is in progress, exiting.');
+  console.log('[Parser] another run is in progress, exiting.');
   process.exit(0);
 }
 
 try {
-  await runImport();
+  await runImport({ onlyDue: !claimedByButton || current?.mode === 'scheduled' });
   process.exit(0);
 } catch (error) {
-  console.error('[Telegram import] failed:', error);
+  console.error('[Parser] failed:', error);
   process.exit(1);
 }

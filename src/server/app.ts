@@ -6,7 +6,7 @@ import { createAiTranslationRouter } from './aiTranslation';
 import { createGooglePlacesReviewsRouter } from './googlePlacesReviews';
 import { createImageUploadRouter } from './imageUpload';
 import { createAdminRouter } from './admin';
-import { createTelegramImportRouter } from './telegramImport';
+import { createTelegramImportRouter, startParserScheduler } from './telegramImport';
 import { requireAppCheck } from './security';
 
 const app = express();
@@ -59,4 +59,5 @@ app.get('/api/health', (_req, res) => {
 
 app.listen(port, () => {
   console.log(`Bali Base API server is listening on :${port}`);
+  startParserScheduler();
 });

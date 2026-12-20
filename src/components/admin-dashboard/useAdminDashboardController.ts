@@ -923,7 +923,7 @@ export function useAdminDashboardController({
     const inactiveListings = listings.filter(l => l.status !== 'active'
       && !(l.category === 'life' && l.subCategory === 'life_warnings')
       && !(l.category === 'afisha' && l.subCategory === 'afisha_warnings')
-      && l.importSource !== 'telegram');
+      && l.importSource !== 'telegram' && l.importSource !== 'site');
     if (!inactiveListings.length) {
       showToast('All listings are already active.');
       return;

@@ -1,5 +1,6 @@
 // Firestore storage of the Telegram import, so it runs the same on the owner's computer and on Cloud Run:
-//   telegram_import/config  { channels: [{ name, days }] }        days = period of the first scan
+//   telegram_import/config  { channels: [{ name, type, url, days, everyDays, enabled }] }
+//                           days = period of the first scan, everyDays = how often the scheduled run updates it
 //   telegram_import/state   { channels: { name: { lastId, posts } } }
 //   telegram_import/run     current or last run: { running, step, startedAt, finishedAt, ok, error, summary, log }
 //   telegram_posts/{channel}-{messageId}  { post, pass1, pass2, uploaded }
@@ -11,7 +12,9 @@ const IMPORT = adminDb.collection('telegram_import');
 const POSTS = adminDb.collection('telegram_posts');
 const BATCH_LIMIT = 400;
 
-export type ChannelEntry = { name: string; days?: number; enabled?: boolean };
+export type SourceType = 'telegram' | 'site';
+// A parser source: a Telegram channel (name = username) or a web page (name = site_..., url = the page).
+export type ChannelEntry = { name: string; type?: SourceType; url?: string; days?: number; everyDays?: number; enabled?: boolean };
 export type ChannelState = { lastId: number; posts: number; scannedAt?: string };
 export type UploadedEntry = { collection: string; docId: string; uploadedAt: string };
 export type StoredPost = { post: TelegramPost; pass1?: Pass1; pass2?: Pass2; uploaded?: UploadedEntry };
@@ -29,6 +32,8 @@ export type ImportRun = {
   startedAt: string;
   heartbeatAt?: string;
   cancelRequested?: boolean;
+  // manual: the admin button, every checked source; scheduled: only the sources whose turn has come.
+  mode?: 'manual' | 'scheduled';
   finishedAt?: string;
   ok?: boolean;
   error?: string;
@@ -63,6 +68,10 @@ export const saveChannelState = (channel: string, state: ChannelState) =>
 export const savePosts = (posts: TelegramPost[]) =>
   writeInBatches(posts.map(post => [POSTS.doc(post.key), { post }]));
 
+// Keys of the posts already collected from one source (site sources read each page once).
+export const loadPostKeys = async (channel: string) =>
+  new Set((await POSTS.where('post.channel', '==', channel).select('post.key').get()).docs.map(doc => doc.id));
+
 export const loadPosts = async (): Promise<StoredPost[]> =>
   (await POSTS.get()).docs.map(doc => doc.data() as StoredPost).filter(item => item.post?.key);
 
@@ -85,12 +94,12 @@ const DEAD_RUN_MS = 5 * 60 * 1000;
 const isAlive = (run: ImportRun | undefined) => Boolean(run?.running
   && Date.now() - Date.parse(run.heartbeatAt || run.startedAt) < DEAD_RUN_MS);
 
-export const claimRun = async (): Promise<boolean> => adminDb.runTransaction(async transaction => {
+export const claimRun = async (mode: 'manual' | 'scheduled' = 'scheduled'): Promise<boolean> => adminDb.runTransaction(async transaction => {
   const reference = IMPORT.doc('run');
   const current = (await transaction.get(reference)).data() as ImportRun | undefined;
   if (isAlive(current)) return false;
   const now = new Date().toISOString();
-  transaction.set(reference, { running: true, step: 'queued', startedAt: now, heartbeatAt: now, cancelRequested: false, log: [] });
+  transaction.set(reference, { running: true, step: 'queued', mode, startedAt: now, heartbeatAt: now, cancelRequested: false, log: [] });
   return true;
 });
 

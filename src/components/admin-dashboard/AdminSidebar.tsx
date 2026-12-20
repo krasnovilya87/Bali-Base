@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart2, Database, List, MessageSquare, Send, Settings, Shield, ShieldAlert, User, X } from 'lucide-react';
+import { BarChart2, Database, List, MessageSquare, Rss, Settings, Shield, ShieldAlert, User, X } from 'lucide-react';
 import { AdminTab } from './types';
 import { useI18n } from '../../i18nContext';
 
@@ -80,7 +80,7 @@ export default function AdminSidebar({
           </button>
 
           <button onClick={() => onTabChange('telegram')} className={itemClass('telegram')}>
-            <Send className="w-4 h-4" />
+            <Rss className="w-4 h-4" />
             <span>{tr('admin.nav.telegram')}</span>
           </button>
 

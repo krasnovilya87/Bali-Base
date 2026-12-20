@@ -1,7 +1,6 @@
 // Telegram post -> site listing: contacts by code, then Gemini in two passes (section + subcategory, then every
 // field of that subcategory), then validation against the site schema and merging of reposts.
-import { GoogleGenAI } from '@google/genai';
-import { trackGeminiCall } from '../geminiUsage';
+import { askModel, type LogFn, type StopCheck } from './ai';
 import { getSiteSchema, type SchemaField } from './schema';
 
 export type TelegramSender = { type: string; id?: string; username?: string | null; name?: string | null; phone?: string | null; bot?: boolean };
@@ -15,6 +14,9 @@ export type TelegramPost = {
   text: string;
   sender: TelegramSender | null;
   url: string;
+  // Site sources: posts come from web pages, photos are image URLs instead of Telegram message ids.
+  source?: 'telegram' | 'site';
+  photoUrls?: string[];
 };
 export type Contacts = {
   authorUsername: string | null;
@@ -26,13 +28,11 @@ export type Contacts = {
   links: string[];
   emails: string[];
 };
+export { AiQuotaExhausted, AiQuotaExhausted as GeminiQuotaExhausted, ImportStopped, type LogFn, type StopCheck } from './ai';
 export type Pass1 = Record<string, any>;
 export type Pass2 = Record<string, any>;
 export type Listing = Record<string, any>;
 
-const MODEL = process.env.TELEGRAM_IMPORT_GEMINI_MODEL || 'gemini-flash-latest';
-const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'];
-const ATTEMPTS = 40;
 const BATCH_PASS1 = 12;
 const BATCH_PASS2 = 6;
 const RATES: Record<string, number> = { USD: 16_500, EUR: 18_000, RUB: 200 };
@@ -98,55 +98,7 @@ export const extractContacts = (post: TelegramPost): Contacts => {
 
 export const hasContact = (contacts: Contacts) => Boolean(contacts.authorUsername || contacts.phones.length || contacts.usernames.length);
 
-// ---------- Gemini ----------
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-export type LogFn = (line: string) => void;
-// Throws ImportStopped when the admin pressed Stop.
-export type StopCheck = () => Promise<void>;
-
-export class ImportStopped extends Error {}
-// Every model answered 429 twice in a row: the free daily quota is used up, waiting does not help today.
-export class GeminiQuotaExhausted extends Error {}
-
-// A model that answered 429 (quota used up) is skipped for a while instead of being asked before every batch.
-const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
-const quotaBlockedUntil = new Map<string, number>();
-
-const askGemini = async (prompt: string, log: LogFn, checkStop: StopCheck): Promise<unknown> => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured on the server.');
-  const ai = new GoogleGenAI({ apiKey });
-  const allModels = [MODEL, ...FALLBACK_MODELS.filter(model => model !== MODEL)];
-  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
-    await checkStop();
-    const models = allModels.filter(model => (quotaBlockedUntil.get(model) || 0) < Date.now());
-    if (!models.length) throw new GeminiQuotaExhausted('Gemini daily limit reached on all models.');
-    const model = models[attempt % models.length]; // an overloaded model (503) is retried with the next one
-    try {
-      const response = await trackGeminiCall(model, () => ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: { responseMimeType: 'application/json', temperature: 0.1 }
-      }));
-      return JSON.parse(response.text || '');
-    } catch (error: any) {
-      const status = Number(error?.status ?? error?.code);
-      if (status === 429) {
-        quotaBlockedUntil.set(model, Date.now() + QUOTA_COOLDOWN_MS);
-        log(`  ${model}: limit reached, skipped for ${QUOTA_COOLDOWN_MS / 60_000} min`);
-        continue;
-      }
-      const retryable = [404, 500, 503].includes(status) || error instanceof SyntaxError || !status;
-      if (!retryable || attempt === ATTEMPTS - 1) throw error;
-      const wait = Math.min(10 * (Math.floor(attempt / models.length) + 1), 60);
-      log(`  ${model} ${status || error?.name || 'error'}, retry in ${wait}s`);
-      await sleep(wait * 1000);
-    }
-  }
-  throw new Error('Gemini: too many retries');
-};
+// ---------- AI (see ai.ts) ----------
 
 // ---------- pass 1: section and subcategory ----------
 
@@ -214,7 +166,7 @@ export const runPass1 = async (
     const listing = chunk
       .map((post, index) => `### POST ${index}\nphotos: ${post.photoIds.length}\n${post.text.slice(0, 2500) || '(no text)'}`)
       .join('\n\n');
-    const answer = await askGemini(`${rules}\n\nPOSTS:\n${listing}`, log, checkStop);
+    const answer = await askModel(`${rules}\n\nPOSTS:\n${listing}`, log, checkStop);
     const batch: Record<string, Pass1> = {};
     for (const item of Array.isArray(answer) ? answer : []) {
       const post = chunk[Number(item?.i)];
@@ -327,7 +279,7 @@ export const runPass2 = async (
         .map((post, index) => `### POST ${index} (published ${post.date.slice(0, 10)})\n${post.text.slice(0, 3000)}`)
         .join('\n\n');
       const prompt = `${PASS2_RULES}\n\n${instructions.replace('{posted}', chunk[0].date.slice(0, 10))}\n\nPOSTS:\n${listing}`;
-      const answer = await askGemini(prompt, log, checkStop);
+      const answer = await askModel(prompt, log, checkStop);
       const batch: Record<string, Pass2> = {};
       for (const row of Array.isArray(answer) ? answer : []) {
         const post = chunk[Number(row?.i)];
@@ -341,6 +293,10 @@ export const runPass2 = async (
 };
 
 // ---------- validation and listing build ----------
+
+// Site listing id of a collected post: "tg-<channel>-<message>" for Telegram, "site-<source>-<hash>" for web pages.
+export const listingIdForPost = (post: Pick<TelegramPost, 'key' | 'source'>) =>
+  `${post.source === 'site' ? 'site' : 'tg'}-${post.key}`;
 
 const EXTRA_FIELDS: Record<string, SchemaField> = {
   classified_brand: { id: 'classified_brand', label: 'Brand', kind: 'text' },
@@ -459,16 +415,16 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   const isFree = info.price_note === 'free' || info.price === 0;
   if (!hasContact(contacts)) return { reason: 'no_contact' };
   if (section === 'ads') {
-    if (!post.photoIds.length) return { reason: 'no_photo' };
+    if (!post.photoIds.length && !post.photoUrls?.length) return { reason: 'no_photo' };
     if (!price && !isFree) return { reason: 'no_price' };
   }
 
   const { fields } = sectionSchema(section, sub);
   const username = contacts.authorUsername || contacts.usernames[0] || undefined;
   const listing: Listing = {
-    id: `tg-${post.channel}-${post.messageId}`,
+    id: listingIdForPost(post),
     ownerId: 'telegram-import',
-    importSource: 'telegram',
+    importSource: post.source === 'site' ? 'site' : 'telegram',
     category: section,
     subCategory: sub,
     title: String(info.title || post.text.slice(0, 60)).trim(),
@@ -478,6 +434,7 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     images: [],
     photoIds: post.photoIds,
     photoChannel: post.channel,
+    photoUrls: post.photoUrls || [],
     pricePerDay: price,
     priceText: priceText(info),
     priceOriginal: { amount: info.price ?? null, currency: info.currency ?? null, note: info.price_note ?? null },
@@ -611,9 +568,10 @@ export const mergeReposts = (listings: Listing[]) => {
     ));
     if (twin) {
       twin.repostUrls = [...(twin.repostUrls || []), listing.sourceUrl];
-      if (!twin.photoIds.length && listing.photoIds.length) {
+      if (!twin.photoIds.length && !twin.photoUrls?.length && (listing.photoIds.length || listing.photoUrls?.length)) {
         twin.photoIds = listing.photoIds;
         twin.photoChannel = listing.photoChannel;
+        twin.photoUrls = listing.photoUrls;
       }
     } else {
       kept.push(listing);

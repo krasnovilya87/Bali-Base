@@ -27,8 +27,8 @@ import { sanitizeMenuOverrides } from '../menu';
 import { deleteListingFromAiSearch, indexListingForAiSearch } from '../../utils/aiSearchClient';
 
 const getListingCollection = (listing: Listing) => {
-  // Telegram posts go to their own moderated collections (see MODERATED_COLLECTIONS in firebase.ts).
-  if (listing.importSource === 'telegram') {
+  // Parser posts (Telegram, sites) go to their own moderated collections (see MODERATED_COLLECTIONS in firebase.ts).
+  if (listing.importSource === 'telegram' || listing.importSource === 'site') {
     return listing.category === 'services' ? SERVICES_COLLECTION : MARKET_COLLECTION;
   }
   return listing.category === 'transport' ? TRANSPORT_FOR_RENT_COLLECTION : LISTINGS_COLLECTION;
