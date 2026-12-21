@@ -27,6 +27,21 @@ export type ImportSummary = {
   photoErrors: number;
   failed: number;
 };
+// Live progress of a run, kept after it ends: the admin tab shows the stage and the numbers of every source.
+export type SourceProgress = {
+  collected: number; // new posts downloaded by this run
+  total: number; // posts of the source kept in the buffer (telegram_posts)
+  waiting: number; // posts still waiting for the AI
+  rejected: number; // posts the AI found not to be listings
+  listings: number; // posts that already became listings
+};
+export type ImportProgress = {
+  phase: 'collect' | 'pass1' | 'pass2' | 'upload';
+  done: number;
+  total: number;
+  created: ImportSummary['created'];
+  sources: Record<string, SourceProgress>;
+};
 export type ImportRun = {
   running: boolean;
   step: string;
@@ -41,6 +56,7 @@ export type ImportRun = {
   ok?: boolean;
   error?: string;
   summary?: ImportSummary;
+  progress?: ImportProgress;
   log: string[];
 };
 

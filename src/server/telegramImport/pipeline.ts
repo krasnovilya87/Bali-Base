@@ -39,7 +39,10 @@ import {
   saveChannelState,
   saveRun,
   saveUploaded,
+  type ImportProgress,
   type ImportSummary,
+  type SourceProgress,
+  type StoredPost,
   type UploadedEntry
 } from './store';
 
@@ -76,6 +79,24 @@ const createLogger = () => {
 };
 
 const setStep = (step: string) => saveRun({ step });
+
+const emptyCreated = (): ImportSummary['created'] =>
+  ({ ads: 0, services: 0, afisha: 0, life: 0, housing: 0, transport: 0, investments: 0 });
+
+// Progress is written to the run doc at most every few seconds (and at the end of each stage).
+const PROGRESS_FLUSH_MS = 3000;
+const createProgress = () => {
+  const progress: ImportProgress = { phase: 'collect', done: 0, total: 0, created: emptyCreated(), sources: {} };
+  let last = 0;
+  const save = async (force = false) => {
+    if (!force && Date.now() - last < PROGRESS_FLUSH_MS) return;
+    last = Date.now();
+    await saveRun({ progress }).catch(error => console.error('[Parser] progress write failed:', error));
+  };
+  const source = (name: string): SourceProgress =>
+    (progress.sources[name] ||= { collected: 0, total: 0, waiting: 0, rejected: 0, listings: 0 });
+  return { progress, save, source };
+};
 
 const listingKey = (listingId: string) => listingId.replace(/^(tg|site)-/, '');
 const listingIdFromUrl = (url: string) => {
@@ -124,10 +145,11 @@ const uploadListings = async (
   uploaded: Record<string, UploadedEntry>,
   log: (line: string) => void,
   checkStop: StopCheck,
-  autoApprove: boolean
+  autoApprove: boolean,
+  onProgress: (done: number, summary: ImportSummary) => Promise<void>
 ): Promise<ImportSummary> => {
   const summary: ImportSummary = {
-    created: { ads: 0, services: 0, afisha: 0, life: 0, housing: 0, transport: 0, investments: 0 },
+    created: emptyCreated(),
     reposts: 0,
     removed: 0,
     skipped: 0,
@@ -139,8 +161,9 @@ const uploadListings = async (
     if (!DRY_RUN) await saveUploaded(Object.fromEntries(ids.map(id => [listingKey(id), entry])));
   };
 
-  for (const listing of listings) {
+  for (const [index, listing] of listings.entries()) {
     await checkStop();
+    await onProgress(index, summary);
     const section = listing.category as keyof ImportSummary['created'];
     const relatedIds: string[] = [listing.id, ...(listing.repostUrls || []).map(listingIdFromUrl)].filter(Boolean);
     const knownEntries = [...new Map(relatedIds.map(id => uploaded[id]).filter(Boolean)
@@ -240,6 +263,7 @@ const sameText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim(
 
 export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {}) => {
   const { log, flush } = createLogger();
+  const { progress, save: saveProgress, source } = createProgress();
   let client: TelegramClient | null = null;
   // Telegram is connected only when a Telegram source or photo actually needs it.
   const getClient: ClientGetter = async () => {
@@ -256,20 +280,26 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     const states = await getChannelStates();
     // The scheduled run reads only the sources whose turn has come; posts collected earlier are still processed.
     const toCollect = onlyDue ? channels.filter(entry => isDue(entry, states[entry.name])) : channels;
+    channels.forEach(entry => source(entry.name));
+    progress.total = toCollect.length;
+    await saveProgress(true);
     log(onlyDue
       ? `scheduled run: ${toCollect.length} of ${channels.length} sources are due`
       : `manual run: ${channels.length} sources`);
 
     await setStep('collect');
     const telegramReady = isTelegramConfigured();
-    for (const entry of toCollect) {
+    for (const [index, entry] of toCollect.entries()) {
       await checkStop();
+      progress.done = index;
+      await saveProgress();
       const { name, days } = entry;
       const previous = states[name] || { lastId: 0, posts: 0 };
       try {
         if (entry.type === 'site') {
           const posts = await collectSite(name, entry.url || '', days || DEFAULT_FIRST_DAYS, await loadPostKeys(name), log);
           if (posts.length) await savePosts(posts);
+          source(name).collected = posts.length;
           await saveChannelState(name, { lastId: 0, posts: previous.posts + posts.length, scannedAt: new Date().toISOString() });
         } else {
           if (!telegramReady) {
@@ -278,6 +308,7 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
           }
           const { posts, lastId } = await collectChannel(await getClient(), name, previous.lastId, days || DEFAULT_FIRST_DAYS, log);
           if (posts.length) await savePosts(posts);
+          source(name).collected = posts.length;
           await saveChannelState(name, { lastId, posts: previous.posts + posts.length, scannedAt: new Date().toISOString() });
         }
       } catch (error: any) {
@@ -342,14 +373,39 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     const periodStart = new Map(channels.map(({ name, days }) => [name, Date.now() - (days || DEFAULT_FIRST_DAYS) * 86_400_000]));
     const inPeriod = (post: TelegramPost) => Date.parse(post.date) >= (periodStart.get(post.channel) ?? Infinity);
 
+    // Numbers of every source from the buffer and the answers so far.
+    const uploadedKeys = new Set(stored.filter(item => item.uploaded).map(item => item.post.key));
+    const countSources = (items: StoredPost[]) => {
+      Object.values(progress.sources).forEach(item => Object.assign(item, { total: 0, waiting: 0, rejected: 0, listings: 0 }));
+      for (const { post } of items) {
+        const item = source(post.channel);
+        const answer = pass1[post.key];
+        item.total += 1;
+        if (uploadedKeys.has(post.key)) item.listings += 1;
+        else if (answer?.section === 'reject') item.rejected += 1;
+        else if (inPeriod(post) && (!answer || ((SECTIONS as readonly string[]).includes(answer.section) && !pass2[post.key]))) {
+          item.waiting += 1;
+        }
+      }
+    };
+    const startPhase = async (phase: ImportProgress['phase'], total: number) => {
+      countSources(stored);
+      Object.assign(progress, { phase, done: 0, total });
+      await saveProgress(true);
+    };
+
     let quotaHit = false;
     try {
       const todo1 = interleaveBySource(stored.map(item => item.post).filter(post => !pass1[post.key] && inPeriod(post)));
       log(`posts: ${stored.length}, pass 1 to do: ${todo1.length}`);
       if (todo1.length) {
+        await startPhase('pass1', todo1.length);
         await runPass1(todo1, async batch => {
           await savePass('pass1', batch);
           Object.assign(pass1, batch);
+          progress.done += Object.keys(batch).length;
+          countSources(stored);
+          await saveProgress();
         }, log, checkStop);
       }
       const todo2 = interleaveBySource(stored.map(item => item.post)
@@ -358,9 +414,13 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
         .map(post => ({ ...post, section: pass1[post.key].section, subCategory: pass1[post.key].subCategory || '' }));
       log(`pass 2 to do: ${todo2.length}`);
       if (todo2.length) {
+        await startPhase('pass2', todo2.length);
         await runPass2(todo2, async batch => {
           await savePass('pass2', batch);
           Object.assign(pass2, batch);
+          progress.done += Object.keys(batch).length;
+          countSources(stored);
+          await saveProgress();
         }, log, checkStop);
       }
     } catch (error) {
@@ -390,7 +450,19 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     });
     const autoApprove = await getAutoApprove();
     if (autoApprove) log('auto-approve is on: new listings are published without moderation');
-    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop, autoApprove);
+    await startPhase('upload', listings.length);
+    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop, autoApprove, async (done, current) => {
+      progress.done = done;
+      progress.created = current.created;
+      await saveProgress();
+    });
+    // Listings now in the base, per source.
+    stored.forEach(item => {
+      if (uploaded[listingIdForPost(item.post)]) uploadedKeys.add(item.post.key);
+    });
+    countSources(stored);
+    Object.assign(progress, { done: listings.length, created: summary.created });
+    await saveProgress(true);
     log(`done: ${JSON.stringify(summary)}`);
     await flush();
     await saveRun({
@@ -406,6 +478,7 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     const stopped = error instanceof ImportStopped;
     log(stopped ? 'stopped by admin' : `error: ${error.message}`);
     await flush();
+    await saveProgress(true);
     await saveRun({ running: false, step: '', ok: false, error: error.message, finishedAt: new Date().toISOString() });
     if (!stopped) throw error;
     return null;

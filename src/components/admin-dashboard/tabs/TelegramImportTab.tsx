@@ -13,6 +13,7 @@ import {
   PARSER_SOURCE_ERROR_PREFIX,
   TELEGRAM_IMPORT_API_UNAVAILABLE,
   type TelegramImportSection,
+  type TelegramImportSourceProgress,
   type TelegramImportStatus
 } from '../../../utils/telegramImportClient';
 
@@ -111,6 +112,16 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
   };
 
   const lastRun = status?.lastRun;
+  const progress = lastRun?.progress;
+  const sourceLabel = (name: string) => {
+    const channel = status?.channels.find(item => item.name === name);
+    if (channel?.type !== 'site') return `@${name}`;
+    try {
+      return new URL(channel.url || '').host;
+    } catch {
+      return name;
+    }
+  };
   const checkedCount = status?.channels.filter(channel => channel.enabled).length || 0;
   const disabled = busy || !status?.available || status.running;
   const scheduleDays = status?.scheduleDays?.length ? status.scheduleDays : SCHEDULE_DAYS;
@@ -304,11 +315,25 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
               {lastRun.ok && lastRun.error && (
                 <p className="text-xs font-semibold text-amber-600">{tr('admin.telegram.geminiLimit')}</p>
               )}
-              {lastRun.summary && (
+              {status?.running && progress && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs font-bold text-[#1E293B]">
+                    <span>{tr(`admin.telegram.phase.${progress.phase}`)}</span>
+                    <span>{progress.done} / {progress.total}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#F4F7F6] overflow-hidden">
+                    <div
+                      className="h-full bg-[#FF7A50] transition-all"
+                      style={{ width: `${progress.total ? Math.min(100, (progress.done / progress.total) * 100) : 0}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {(lastRun.summary || progress) && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {SECTIONS.map(section => (
                     <div key={section} className="rounded-2xl bg-[#F4F7F6] p-3">
-                      <div className="text-lg font-extrabold text-[#1E293B]">{lastRun.summary?.created[section] || 0}</div>
+                      <div className="text-lg font-extrabold text-[#1E293B]">{(lastRun.summary || progress)?.created[section] || 0}</div>
                       <div className="text-[11px] font-semibold text-gray-500">{tr(`admin.telegram.section.${section}`)}</div>
                     </div>
                   ))}
@@ -320,6 +345,35 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
                   {' · '}{tr('admin.telegram.skipped')}: {lastRun.summary.skipped}
                   {' · '}{tr('admin.telegram.photoErrors')}: {lastRun.summary.photoErrors} · {tr('admin.telegram.uploadErrors')}: {lastRun.summary.failed}
                 </p>
+              )}
+              {progress && Object.keys(progress.sources).length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px] font-semibold text-gray-600">
+                    <thead>
+                      <tr className="text-left text-gray-400">
+                        <th className="py-1 pr-3">{tr('admin.telegram.col.source')}</th>
+                        <th className="py-1 pr-3 text-right">{tr('admin.telegram.col.collected')}</th>
+                        <th className="py-1 pr-3 text-right">{tr('admin.telegram.col.total')}</th>
+                        <th className="py-1 pr-3 text-right">{tr('admin.telegram.col.waiting')}</th>
+                        <th className="py-1 pr-3 text-right">{tr('admin.telegram.col.rejected')}</th>
+                        <th className="py-1 text-right">{tr('admin.telegram.col.listings')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(Object.entries(progress.sources) as Array<[string, TelegramImportSourceProgress]>).map(([name, item]) => (
+                        <tr key={name} className="border-t border-gray-100">
+                          <td className="py-1 pr-3 font-bold text-[#1E293B] break-all">{sourceLabel(name)}</td>
+                          <td className="py-1 pr-3 text-right">{item.collected}</td>
+                          <td className="py-1 pr-3 text-right">{item.total}</td>
+                          <td className="py-1 pr-3 text-right">{item.waiting}</td>
+                          <td className="py-1 pr-3 text-right">{item.rejected}</td>
+                          <td className="py-1 text-right text-emerald-600">{item.listings}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="mt-2 text-[11px] text-gray-400 font-semibold">{tr('admin.telegram.bufferHint')}</p>
+                </div>
               )}
               <p className="text-[11px] text-gray-400 font-semibold">{tr('admin.telegram.moderationHint')}</p>
             </>

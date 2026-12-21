@@ -29,12 +29,28 @@ export type TelegramImportSummary = {
   photoErrors: number;
   failed: number;
 };
+export type TelegramImportSourceProgress = {
+  collected: number;
+  total: number;
+  waiting: number;
+  rejected: number;
+  listings: number;
+};
+// Written by the parser while it works (stage, done of total, listings created, numbers of every source).
+export type TelegramImportProgress = {
+  phase: 'collect' | 'pass1' | 'pass2' | 'upload';
+  done: number;
+  total: number;
+  created: Record<TelegramImportSection, number>;
+  sources: Record<string, TelegramImportSourceProgress>;
+};
 export type TelegramImportRun = {
   startedAt: string;
   finishedAt?: string;
   ok?: boolean;
   error?: string;
   summary?: TelegramImportSummary;
+  progress?: TelegramImportProgress;
 };
 export type TelegramImportStatus = {
   available: boolean;
@@ -154,7 +170,8 @@ export const loadTelegramImportStatus = async (): Promise<TelegramImportStatus> 
           finishedAt: run.finishedAt,
           ok: run.running && !running ? false : run.ok,
           error: run.running && !running ? STOPPED_BY_ADMIN : run.error,
-          summary: run.summary
+          summary: run.summary,
+          progress: run.progress
         }
       : null
   };
