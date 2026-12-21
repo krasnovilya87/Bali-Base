@@ -63,24 +63,41 @@ void markOnline();
 setInterval(() => void markOnline(), ONLINE_MS);
 setInterval(() => void checkWork('scheduled check'), DUE_CHECK_MS);
 
-// The Update button writes requestedAt into the run doc; the listener reacts within seconds.
+// The Update button writes requestedAt into the run doc; the listener reacts within seconds. After a lost
+// connection (sleep, network change) the listener is opened again; the minute check below covers the gap.
 let first = true;
-IMPORT.doc('run').onSnapshot(snapshot => {
-  lastRun = (snapshot.data() as ImportRun | undefined) || null;
-  if (first) {
-    first = false;
-    void checkWork('computer started');
-  } else if (isRequested(lastRun)) {
-    void checkWork('update pressed');
-  }
-}, error => {
-  // Windows Task Scheduler restarts the watcher after a failure.
-  log(`listener error: ${error.message}`);
-  process.exit(1);
-});
+const listen = () => {
+  IMPORT.doc('run').onSnapshot(snapshot => {
+    lastRun = (snapshot.data() as ImportRun | undefined) || null;
+    if (first) {
+      first = false;
+      void checkWork('computer started');
+    } else if (isRequested(lastRun)) {
+      void checkWork('update pressed');
+    }
+  }, error => {
+    log(`listener error: ${error.message}, reconnecting in 30s`);
+    lastRun = null;
+    setTimeout(listen, 30 * 1000);
+  });
+};
+listen();
+
+// Fallback while the listener is down: an Update request is noticed within a minute.
+setInterval(() => {
+  if (child) return;
+  void IMPORT.doc('run').get()
+    .then(snapshot => {
+      const run = (snapshot.data() as ImportRun | undefined) || null;
+      if (isRequested(run) && !isRunAlive(run)) runJob('update pressed');
+    })
+    .catch(error => log(`request check failed: ${error instanceof Error ? error.message : error}`));
+}, ONLINE_MS);
 
 const shutdown = () => {
   void IMPORT.doc('agent').set({ onlineAt: null }, { merge: true }).finally(() => process.exit(0));
 };
 process.on('SIGINT', shutdown);
+process.on('unhandledRejection', error => log(`unhandled: ${error instanceof Error ? error.message : error}`));
+process.on('uncaughtException', error => log(`uncaught: ${error.message}`));
 process.on('SIGTERM', shutdown);

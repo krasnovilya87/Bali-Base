@@ -65,6 +65,11 @@ const groqProvider: Provider = {
       })
     });
     const payload: any = await response.json().catch(() => null);
+    // A rejected JSON answer still comes back as failed_generation: try to use it, else retry elsewhere.
+    if (payload?.error?.code === 'json_validate_failed') {
+      if (payload.error.failed_generation) return String(payload.error.failed_generation);
+      throw new SyntaxError('Groq: invalid JSON answer');
+    }
     if (!response.ok) throw new HttpError(response.status, payload?.error?.message || `Groq ${response.status}`);
     return payload?.choices?.[0]?.message?.content || '';
   }
@@ -145,7 +150,7 @@ export const askModel = async (prompt: string, log: LogFn, checkStop: StopCheck)
         log(`  ${provider.id}: ${status} ${error?.message || ''}, left out for this run`);
         continue;
       }
-      const retryable = [500, 502, 503, 504].includes(status) || error instanceof SyntaxError || !status;
+      const retryable = [400, 500, 502, 503, 504].includes(status) || error instanceof SyntaxError || !status;
       if (!retryable || attempt === ATTEMPTS - 1) throw error;
       const wait = Math.min(10 * (Math.floor(attempt / ready.length) + 1), 60);
       log(`  ${provider.id} ${status || error?.name || 'error'}, retry in ${wait}s`);
