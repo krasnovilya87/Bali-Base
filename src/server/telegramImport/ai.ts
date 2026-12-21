@@ -18,11 +18,13 @@ type Provider = {
 
 const GEMINI_MODEL = process.env.TELEGRAM_IMPORT_GEMINI_MODEL || 'gemini-flash-latest';
 const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'];
-const GROQ_MODEL = process.env.PARSER_GROQ_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_MODEL = process.env.PARSER_GROQ_MODEL || 'openai/gpt-oss-120b';
 const CLOUDFLARE_MODEL = process.env.PARSER_CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const ATTEMPTS = 40;
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
 const quotaBlockedUntil = new Map<string, number>();
+// Providers with a bad key or a removed model (401, 403, 404) are left out until the next run.
+const brokenProviders = new Set<string>();
 
 // Groq and Workers AI JSON modes return an object, so the array is asked inside {"items": [...]}.
 const OBJECT_WRAP_NOTE = '\n\nReturn ONLY JSON: an object {"items": [ ...the array described above... ]}.';
@@ -123,7 +125,9 @@ export const askModel = async (prompt: string, log: LogFn, checkStop: StopCheck)
   if (!all.length) throw new Error('No AI provider is configured: set GEMINI_API_KEY, GROQ_API_KEY or Cloudflare Workers AI keys.');
   for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
     await checkStop();
-    const ready = all.filter(provider => (quotaBlockedUntil.get(provider.id) || 0) < Date.now());
+    const usable = all.filter(provider => !brokenProviders.has(provider.id));
+    if (!usable.length) throw new Error('No AI provider works: check the API keys (GEMINI_API_KEY, GROQ_API_KEY, Cloudflare).');
+    const ready = usable.filter(provider => (quotaBlockedUntil.get(provider.id) || 0) < Date.now());
     if (!ready.length) throw new AiQuotaExhausted('Daily limit reached on all AI providers.');
     // The first ready provider is preferred; an overloaded one (503) hands the next attempt to the next provider.
     const provider = ready[attempt % ready.length];
@@ -136,7 +140,12 @@ export const askModel = async (prompt: string, log: LogFn, checkStop: StopCheck)
         log(`  ${provider.id}: limit reached, skipped for ${QUOTA_COOLDOWN_MS / 60_000} min`);
         continue;
       }
-      const retryable = [404, 500, 502, 503, 504].includes(status) || error instanceof SyntaxError || !status;
+      if ([401, 403, 404].includes(status)) {
+        brokenProviders.add(provider.id);
+        log(`  ${provider.id}: ${status} ${error?.message || ''}, left out for this run`);
+        continue;
+      }
+      const retryable = [500, 502, 503, 504].includes(status) || error instanceof SyntaxError || !status;
       if (!retryable || attempt === ATTEMPTS - 1) throw error;
       const wait = Math.min(10 * (Math.floor(attempt / ready.length) + 1), 60);
       log(`  ${provider.id} ${status || error?.name || 'error'}, retry in ${wait}s`);

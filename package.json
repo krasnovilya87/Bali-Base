@@ -14,6 +14,7 @@
     "lint": "tsc --noEmit",
     "places:refresh": "tsx scripts/refresh-google-place-reviews.ts",
     "telegram:import": "tsx src/server/telegramImport/job.ts",
+    "parser:watch": "tsx src/server/telegramImport/watcher.ts",
     "admin:claim": "node scripts/set-admin-claim.mjs",
     "bookings:migrate": "node scripts/migrate-legacy-bookings.mjs",
     "test:server-security": "tsx tests/server.security.test.ts"

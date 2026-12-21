@@ -1,17 +1,17 @@
-// One parser check on the owner's computer (Windows Task Scheduler, every 3 hours while it is on):
+// One parser run on the owner's computer, started by the watcher (watcher.ts) or by hand:
 //   npm run telegram:import
 // It works only when there is something to do: a source whose turn has come (by its frequency) or the Update
 // button pressed on the site. Otherwise it exits at once, without touching the run status or the AI limits.
 import '../env';
 import { isDue } from './schedule';
 import { runImport } from './pipeline';
-import { claimRun, getChannelEntries, getChannelStates, getRun } from './store';
+import { claimRun, getChannelEntries, getChannelStates, getRun, isRequested } from './store';
 
 const current = await getRun();
 // Started by the local admin button: the run is already claimed (step "queued").
 const claimedByButton = Boolean(current?.running && current.step === 'queued');
 // Update pressed on the live site: asked after the last run started.
-const requested = Boolean(current?.requestedAt && (!current.startedAt || current.requestedAt > current.startedAt));
+const requested = isRequested(current);
 
 let manual = claimedByButton ? current?.mode !== 'scheduled' : requested;
 if (!claimedByButton) {

@@ -57,6 +57,8 @@ export type TelegramImportStatus = {
   stopping?: boolean;
   // Update was pressed on the live site and waits for the computer.
   requestedAt?: string | null;
+  // The parser watcher on the owner's computer is running (it marks itself every minute).
+  agentOnline?: boolean;
   step: string;
   log: string[];
   lastRun: TelegramImportRun | null;
@@ -74,6 +76,13 @@ const IMPORT = 'telegram_import';
 const configRef = () => doc(db, IMPORT, 'config');
 const stateRef = () => doc(db, IMPORT, 'state');
 const runRef = () => doc(db, IMPORT, 'run');
+const agentRef = () => doc(db, IMPORT, 'agent');
+const AGENT_ONLINE_MS = 3 * 60 * 1000;
+
+const isAgentOnline = async () => {
+  const onlineAt = (await getDoc(agentRef())).get('onlineAt');
+  return Boolean(onlineAt && Date.now() - Date.parse(onlineAt) < AGENT_ONLINE_MS);
+};
 
 const sourceError = (error: unknown) => (error instanceof ParserSourceError
   ? new Error(`${PARSER_SOURCE_ERROR_PREFIX}${error.code}`)
@@ -109,7 +118,9 @@ const requestLocalApi = async (suffix: string, init: RequestInit = {}) => {
 const readEntries = async () => ((await getDoc(configRef())).get('channels') || []) as ParserSourceEntry[];
 
 export const loadTelegramImportStatus = async (): Promise<TelegramImportStatus> => {
-  const [config, state, runSnapshot] = await Promise.all([getDoc(configRef()), getDoc(stateRef()), getDoc(runRef())]);
+  const [config, state, runSnapshot, agentOnline] = await Promise.all([
+    getDoc(configRef()), getDoc(stateRef()), getDoc(runRef()), isAgentOnline().catch(() => false)
+  ]);
   const entries = (config.get('channels') || []) as ParserSourceEntry[];
   const states = (state.get('channels') || {}) as Record<string, ParserSourceState>;
   const run = runSnapshot.exists() ? runSnapshot.data() as Record<string, any> : null;
@@ -134,6 +145,7 @@ export const loadTelegramImportStatus = async (): Promise<TelegramImportStatus> 
     running,
     stopping: Boolean(running && run?.cancelRequested),
     requestedAt,
+    agentOnline,
     step: running ? run?.step || '' : '',
     log: run?.log || [],
     lastRun: run?.startedAt
@@ -218,7 +230,7 @@ export const setParserAutoApprove = async (autoApprove: boolean) => {
   await setDoc(configRef(), { autoApprove }, { merge: true });
 };
 
-/** "started": the local computer runs it now; "queued": it runs at the next check on the computer. */
+/** "started": the computer runs it now (local API or the watcher); "queued": it starts when the computer is on. */
 export const startTelegramImport = async (): Promise<'started' | 'queued'> => {
   try {
     await requestLocalApi('/run', { method: 'POST' });
@@ -227,7 +239,7 @@ export const startTelegramImport = async (): Promise<'started' | 'queued'> => {
     if (!(error instanceof Error) || error.message !== TELEGRAM_IMPORT_API_UNAVAILABLE) throw error;
   }
   await setDoc(runRef(), { requestedAt: new Date().toISOString() }, { merge: true });
-  return 'queued';
+  return (await isAgentOnline().catch(() => false)) ? 'started' : 'queued';
 };
 
 // A live run is asked to stop (it checks between batches); a dead one, or a waiting request, is closed right away.

@@ -130,10 +130,15 @@ export function TelegramImportTab({ showToast }: TelegramImportTabProps) {
         {status?.running && status.step && (
           <p className="mt-3 text-xs font-bold text-[#FF7A50]">{tr(`admin.telegram.step.${status.step}`)}</p>
         )}
+        {status && (
+          <p className={`mt-3 text-xs font-bold ${status.agentOnline ? 'text-emerald-600' : 'text-gray-400'}`}>
+            {tr(status.agentOnline ? 'admin.telegram.agentOnline' : 'admin.telegram.agentOffline')}
+          </p>
+        )}
         <p className="mt-2 text-[11px] text-gray-400 font-semibold">{tr('admin.telegram.scheduleHint')}</p>
         {!status?.running && status?.requestedAt && (
           <p className="mt-2 text-xs font-bold text-[#FF7A50]">
-            {tr('admin.telegram.requested').replace('{date}', formatScanDate(status.requestedAt))}
+            {tr(status.agentOnline ? 'admin.telegram.startingNow' : 'admin.telegram.requested').replace('{date}', formatScanDate(status.requestedAt))}
           </p>
         )}
         {status?.available && status.telegramAvailable === false && (

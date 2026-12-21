@@ -35,8 +35,7 @@ export type ImportRun = {
   cancelRequested?: boolean;
   // manual: the admin button, every checked source; scheduled: only the sources whose turn has come.
   mode?: 'manual' | 'scheduled';
-  // Set by the Update button when the import cannot start right away (live site): the next check on the
-  // owner's computer runs it.
+  // Set by the Update button on the live site: the watcher on the owner's computer starts the import.
   requestedAt?: string;
   finishedAt?: string;
   ok?: boolean;
@@ -97,6 +96,9 @@ export const saveRun = (run: Partial<ImportRun>) => IMPORT.doc('run').set(clean(
 
 // A running import writes heartbeatAt with its log; a silent run has died (closed terminal, sleeping computer).
 const isAlive = (run: ImportRun | undefined) => isRunAlive(run);
+
+// Update pressed on the site after the last run started: the watcher on the computer runs it.
+export const isRequested = (run?: ImportRun | null) => Boolean(run?.requestedAt && (!run.startedAt || run.requestedAt > run.startedAt));
 
 export const claimRun = async (mode: 'manual' | 'scheduled' = 'scheduled'): Promise<boolean> => adminDb.runTransaction(async transaction => {
   const reference = IMPORT.doc('run');
