@@ -1,7 +1,8 @@
 // Telegram post -> site listing: contacts by code, then Gemini in two passes (section + subcategory, then every
 // field of that subcategory), then validation against the site schema and merging of reposts.
 import { askModel, type LogFn, type StopCheck } from './ai';
-import { getSiteSchema, type SchemaField } from './schema';
+import { getSiteSchema, type SchemaField, type VehicleModel } from './schema';
+import { MOTORCYCLE_OTHER_MODEL_PREFIX } from '../../config/motorcycleCatalog';
 
 export type TelegramSender = { type: string; id?: string; username?: string | null; name?: string | null; phone?: string | null; bot?: boolean };
 export type TelegramPost = {
@@ -249,6 +250,10 @@ const sectionSchema = (section: string, sub: string): { text: string; fields: Sc
     const common = schema.ads.common;
     const types = item?.productTypes.map(type => type.value).join(', ') || '';
     const brands = item?.brands.join(', ') || '';
+    const models = Object.entries(item?.models || {})
+      .filter(([, names]) => names.length)
+      .map(([brand, names]) => `${brand}: ${names.join(', ')}`)
+      .join('; ');
     return {
       fields,
       text: `Item for sale, subCategory ${sub}.
@@ -259,7 +264,9 @@ Top-level keys:
 - classifiedLevel: one of ${list(common.level)} (sport gear level)
 - classifiedUrgentSale: true if "urgent/срочно/before leaving/отъезд"
 ${types ? `- classifiedProductType: one of ${types}` : ''}
-attributes keys (classified_brand: brand name${brands ? `, prefer one of: ${brands}` : ''}; classified_model; classified_purchase_year):
+- itemTitle: what exactly is sold, as a catalog title: brand, model and the key spec, no adjectives or price
+  (e.g. "Apple iPhone 15 Pro 256 GB", "Honda PCX 160 2022", "IKEA KALLAX shelf"); in English letters
+attributes keys (classified_brand: brand name${brands ? `, prefer one of: ${brands}` : ''}; classified_model: model${models ? `, prefer the catalog spelling: ${models}` : ''}; classified_purchase_year):
 ${fieldsText(fields)}`
     };
   }
@@ -303,6 +310,9 @@ ${fieldsText(fields)}`
       fields: [],
       text: `Place for rent, subCategory ${sub}.
 Top-level keys:
+- propertyName: the property's own name as it appears on Google Maps (e.g. "Villa Alicante", "Alex Villas 4"),
+  only when the text names it; else null
+- housingType: one of ${list(options[`housingType.${sub}`] || [])}
 - bedroomsCount: number of bedrooms
 - roomsTotal: number of rooms/units offered (for a guesthouse), else leave out
 - pricePerDay / pricePerMonth: rent in IDR when written for a day / a month (convert "15jt" -> 15000000)
@@ -315,6 +325,11 @@ Top-level keys:
 - internetSpeed: Mb/s number
 - amenities: array of ${list(options.amenities)}
 - extraOptions: array of ${list(options.extraOptions)}
+- bedTypes: array of ${list(options.bedTypes)} (single_1 / single_2 = one or two single beds)
+- bathroomType: one of ${list(options.bathroomType)}
+- bathroomOptions: array of ${list(options.bathroomOptions)}
+- wallMaterial: one of ${list(options.wallMaterial)} (wood = wooden house, joglo, bamboo)
+- distanceToSeaMinutes: minutes by bike to the beach/ocean when stated
 - address: address or area text or null
 attributes: {}`
     };
@@ -325,8 +340,12 @@ attributes: {}`
       fields: [],
       text: `Vehicle for rent, subCategory ${sub}.
 Top-level keys:
-- vehicleBrand: brand (Honda, Yamaha, Toyota...)
-- vehicleModel: model (PCX, NMAX, Scoopy, Avanza...)
+- vehicleModel: the catalog value of the vehicle, one of: ${(schema.transport.models[sub] || []).map(model => `${model.value} = ${model.brand} ${model.label}`).join('; ')}.
+  If the vehicle is not in this list: null, and give vehicleBrand / vehicleModelName instead
+- vehicleBrand: brand as written (only when vehicleModel is null)
+- vehicleModelName: model as written (only when vehicleModel is null)
+- vehicleYear: production year (number) when stated
+- vehicleColor: one of ${list(options.vehicleColor)}
 - vehicleEngineDisplacementCc: engine cc number
 - vehicleModelQuantity: how many such vehicles are offered
 - pricePerDay / pricePerMonth: rent in IDR when written for a day / a month
@@ -336,7 +355,9 @@ Top-level keys:
 - vehicleDriverOption: one of ${list(options.vehicleDriverOption)}
 - sellerType: one of ${list(options.sellerType)} (company = rental shop)
 - freeDeliveryToAddress: true if free delivery is offered
-- insurance / surfRack / childSeat: true when stated
+- insurance / surfRack / childSeat: true when stated${sub === 'cars' ? `
+- vehicleLuggageCapacity: one of ${list(options.vehicleLuggageCapacity)} (suitcases)
+- airbag / rearCamera / parkingSensors / sunroof / leatherInterior / roofRack: true when stated` : ''}
 attributes: {}`
     };
   }
@@ -346,6 +367,7 @@ attributes: {}`
       fields,
       text: `Property or business for sale, subCategory ${sub}.
 Top-level keys:
+- propertyName: the property's own name as it appears on Google Maps (e.g. "Villa Alicante"), only when the text names it; else null
 - address: address or area text or null
 attributes keys (money in IDR, areas in sqm; "are" = 100 sqm):
 ${fieldsText(fields)}`
@@ -357,7 +379,10 @@ ${fieldsText(fields)}`
 };
 
 const PASS2_RULES = `Fill structured fields of BaliBase listings from Telegram posts.
-Use ONLY facts written in the post text. If a value is not stated, leave the key out (do not guess).
+Use facts written in the post. You may also fill what follows directly from the text or from the named model
+(a scooter is automatic; "villa with private pool" -> poolType private; a known model has its usual engine size),
+but never invent: if a value is neither stated nor obvious, leave the key out.
+Fill every listed key you can: the site filters search by them.
 For option fields use exactly the given option values. Numbers are plain numbers (no units).
 Also return "description": the post text cleaned for a listing card - keep all facts, remove greetings, hashtags,
 channel adverts and repeated emoji; keep the original language; keep line breaks.
@@ -504,6 +529,30 @@ const positive = (value: unknown) => {
 };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const shortText = (value: unknown, max = 60) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+const words = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9а-яё]+/g, ' ').trim()} `;
+
+// The catalog vehicle named in the text: the longest catalog name found at a word start ("nmax 155" -> nmax).
+export const findVehicle = (models: VehicleModel[], text: string) => {
+  const spaced = words(text);
+  const compact = spaced.replace(/ /g, '');
+  let best: VehicleModel | undefined;
+  for (const model of models) {
+    const name = words(model.label).trim();
+    // A name starts a word and ends at a space or a digit ("pcx160" yes, "advance" not ADV).
+    const atWord = spaced.includes(` ${name} `) || new RegExp(` ${name}\\d`).test(spaced);
+    const found = atWord || (name.length >= 5 && compact.includes(name.replace(/ /g, '')));
+    if (found && (!best || name.length > words(best.label).trim().length)) best = model;
+  }
+  return best;
+};
+
+// The catalog spelling of a brand ("apple" -> "Apple"), or the brand as written.
+const catalogBrand = (brand: unknown, brands: string[]) => {
+  const value = shortText(brand, 40);
+  return value ? brands.find(name => name.toLowerCase() === value.toLowerCase()) || value : undefined;
+};
+
 export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pass1, details: Pass2): { listing?: Listing; reason?: string } => {
   const schema = getSiteSchema();
   const info = normalizeSection(rawInfo);
@@ -604,6 +653,14 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
       classifiedProductType: productType || undefined,
       classifiedAttributes: cleanAttributes(details.attributes, fields, productType)
     });
+    const attributes = listing.classifiedAttributes as Record<string, unknown>;
+    const brand = catalogBrand(attributes.classified_brand, item.brands);
+    if (brand) attributes.classified_brand = brand;
+    // The title says what exactly is sold, in the catalog's words.
+    const model = shortText(attributes.classified_model, 40);
+    const itemTitle = shortText(details.itemTitle, 80)
+      || (model ? [brand && !model.toLowerCase().startsWith(brand.toLowerCase()) ? brand : '', model].filter(Boolean).join(' ') : '');
+    if (itemTitle) listing.title = itemTitle;
   } else if (section === 'services') {
     const common = schema.services.common;
     const serviceSub = String(info.serviceSubcategory || '');
@@ -636,18 +693,51 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
       cleaningFrequency: pick(details.cleaningFrequency, options.cleaningFrequency),
       internetSpeed: positive(details.internetSpeed),
       amenities: pickMany(details.amenities, options.amenities),
-      extraOptions: pickMany(details.extraOptions, options.extraOptions)
+      extraOptions: pickMany(details.extraOptions, options.extraOptions),
+      housingType: pick(details.housingType, options[`housingType.${sub}`] || []),
+      bedTypes: pickMany(details.bedTypes, options.bedTypes),
+      bedType: pickMany(details.bedTypes, options.bedTypes)?.[0],
+      bathroomType: pick(details.bathroomType, options.bathroomType),
+      bathroomOptions: pickMany(details.bathroomOptions, options.bathroomOptions),
+      wallMaterial: pick(details.wallMaterial, options.wallMaterial),
+      distanceToSeaMinutes: positive(details.distanceToSeaMinutes)
     });
+    const rooms = positive(details.roomsTotal);
+    if (rooms) listing.densityType = rooms <= 4 ? 'cozy' : rooms <= 10 ? 'medium' : 'large';
+    // The title is the property's name as on Google when the post gives it.
+    const propertyName = shortText(details.propertyName, 80);
+    if (propertyName) listing.title = propertyName;
   } else if (section === 'transport') {
     const options = schema.transport.options;
-    const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 60) : undefined);
+    // The filters compare vehicleModel with the catalog value: take it from the answer or find it in the text.
+    const catalog = schema.transport.models[sub] || [];
+    const model = catalog.find(candidate => candidate.value === details.vehicleModel)
+      || findVehicle(catalog, `${info.title || ''}\n${details.vehicleModelName || ''}\n${post.text}`);
+    const brand = model?.brand || shortText(details.vehicleBrand, 40);
+    const modelName = model?.label || shortText(details.vehicleModelName, 40) || shortText(details.vehicleModel, 40);
+    const statedCc = positive(details.vehicleEngineDisplacementCc);
+    const cc = model?.cc.length === 1 ? model.cc[0] : statedCc && (!model || model.cc.includes(statedCc)) ? statedCc : model?.cc[0];
+    const year = positive(details.vehicleYear);
+    const validYear = year && year >= 1980 && year <= new Date().getFullYear() + 1 ? year : undefined;
+    const luggage = pick(String(details.vehicleLuggageCapacity ?? ''), options.vehicleLuggageCapacity);
     Object.assign(listing, rent, {
-      vehicleBrand: text(details.vehicleBrand),
-      vehicleModel: text(details.vehicleModel),
-      vehicleEngineDisplacementCc: positive(details.vehicleEngineDisplacementCc),
+      vehicleBrand: brand,
+      vehicleModel: model?.value
+        || (modelName ? (sub === 'motorcycles' ? `${MOTORCYCLE_OTHER_MODEL_PREFIX}${modelName}` : modelName.toLowerCase()) : undefined),
+      vehicleEngineDisplacementCc: cc,
+      vehicleColor: pick(details.vehicleColor, options.vehicleColor),
+      vehicleLuggageCapacity: sub === 'cars' && luggage ? Number(luggage) : undefined,
+      airbag: sub === 'cars' && details.airbag === true || undefined,
+      rearCamera: sub === 'cars' && details.rearCamera === true || undefined,
+      parkingSensors: sub === 'cars' && details.parkingSensors === true || undefined,
+      sunroof: sub === 'cars' && details.sunroof === true || undefined,
+      leatherInterior: sub === 'cars' && details.leatherInterior === true || undefined,
+      roofRack: sub === 'cars' && details.roofRack === true || undefined,
+      ...(validYear ? { yearBuilt: String(validYear) } : {}),
       vehicleModelQuantity: positive(details.vehicleModelQuantity),
       listingDepositAmount: positive(details.listingDepositAmount),
-      vehicleTransmission: pick(details.vehicleTransmission, options.vehicleTransmission),
+      // Rental scooters on Bali are automatic.
+      vehicleTransmission: pick(details.vehicleTransmission, options.vehicleTransmission) || (sub === 'scooters' ? 'automatic' : undefined),
       vehicleFuelType: pick(details.vehicleFuelType, options.vehicleFuelType),
       vehicleDriverOption: pick(details.vehicleDriverOption, options.vehicleDriverOption),
       sellerType: pick(details.sellerType, options.sellerType),
@@ -656,8 +746,12 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
       surfRack: details.surfRack === true || undefined,
       childSeat: details.childSeat === true || undefined
     });
+    // Transport title: only the vehicle and its year ("Yamaha NMAX 2023").
+    if (modelName) listing.title = [brand && !modelName.toLowerCase().startsWith(brand.toLowerCase()) ? brand : '', modelName, validYear].filter(Boolean).join(' ');
   } else if (section === 'investments') {
     listing.investmentAttributes = cleanAttributes(details.attributes, fields, null);
+    const propertyName = shortText(details.propertyName, 80);
+    if (propertyName) listing.title = propertyName;
   } else if (section === 'afisha') {
     const eventDate = details.eventDate;
     if (typeof eventDate !== 'string' || !DATE_RE.test(eventDate)) return { reason: 'no_event_date' };

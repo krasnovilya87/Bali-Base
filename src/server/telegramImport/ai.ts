@@ -2,7 +2,9 @@
 // A provider that answers 429 (daily quota used up) is skipped for a while; when every provider is skipped,
 // AiQuotaExhausted ends the AI step and the rest of the posts waits for the next run.
 import { GoogleGenAI } from '@google/genai';
+import { FieldValue } from 'firebase-admin/firestore';
 import { trackGeminiCall } from '../geminiUsage';
+import { adminDb } from '../firebaseAdmin';
 
 export type LogFn = (line: string) => void;
 // Throws ImportStopped when the admin pressed Stop.
@@ -23,6 +25,27 @@ const CLOUDFLARE_MODEL = process.env.PARSER_CLOUDFLARE_MODEL || '@cf/meta/llama-
 const ATTEMPTS = 40;
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
 const quotaBlockedUntil = new Map<string, number>();
+
+// Workers AI's free daily allocation is shared by the whole Cloudflare account (the Portuguese trainer uses it
+// too), so the parser takes at most this many requests a day. Counted in telegram_import/usage, by UTC day
+// (Cloudflare resets the allocation at 00:00 UTC).
+const CLOUDFLARE_DAILY_LIMIT = Number(process.env.PARSER_CLOUDFLARE_DAILY_LIMIT || 20);
+const USAGE = adminDb.collection('telegram_import').doc('usage');
+const utcDay = () => new Date().toISOString().slice(0, 10);
+const nextUtcDay = () => Date.parse(`${utcDay()}T00:00:00Z`) + 86_400_000;
+
+// Takes one request from today's Cloudflare budget; false when it is used up.
+const takeCloudflareRequest = () => adminDb.runTransaction(async transaction => {
+  const usage = (await transaction.get(USAGE)).data() || {};
+  const used = usage.cloudflareDay === utcDay() ? Number(usage.cloudflareRequests || 0) : 0;
+  if (used >= CLOUDFLARE_DAILY_LIMIT) return false;
+  transaction.set(USAGE, used
+    ? { cloudflareRequests: FieldValue.increment(1) }
+    : { cloudflareDay: utcDay(), cloudflareRequests: 1 }, { merge: true });
+  return true;
+});
+
+class DailyCapReached extends Error {}
 // Providers with a bad key or a removed model (401, 403, 404) are left out until the next run.
 const brokenProviders = new Set<string>();
 
@@ -78,6 +101,7 @@ const groqProvider: Provider = {
 const cloudflareProvider: Provider = {
   id: `cloudflare:${CLOUDFLARE_MODEL}`,
   ask: async prompt => {
+    if (!(await takeCloudflareRequest())) throw new DailyCapReached(`parser limit of ${CLOUDFLARE_DAILY_LIMIT} requests a day`);
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || '';
     const response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`,
@@ -139,6 +163,11 @@ export const askModel = async (prompt: string, log: LogFn, checkStop: StopCheck)
     try {
       return parseAnswer(await provider.ask(prompt));
     } catch (error: any) {
+      if (error instanceof DailyCapReached) {
+        quotaBlockedUntil.set(provider.id, nextUtcDay());
+        log(`  ${provider.id}: ${error.message} used, skipped until tomorrow`);
+        continue;
+      }
       const status = Number(error?.status ?? error?.code);
       if (status === 429) {
         quotaBlockedUntil.set(provider.id, Date.now() + QUOTA_COOLDOWN_MS);
