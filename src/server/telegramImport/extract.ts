@@ -43,6 +43,45 @@ const SECTION_ALIASES: Record<string, string> = {
   market: 'ads', service: 'services', events: 'afisha', event: 'afisha', rent: 'housing', real_estate: 'investments', investment: 'investments'
 };
 
+// ---------- district (when the AI did not name one) ----------
+// Spellings of the districts of area.geojson in posts (Latin and Cyrillic), plus well-known spots inside them.
+const DISTRICT_NAMES: Record<string, string[]> = {
+  Kuta: ['kuta', 'кута', 'legian', 'легиан'],
+  seminyak: ['seminyak', 'семиньяк', 'семиняк'],
+  canggu: ['canggu', 'changgu', 'чангу', 'чанггу', 'berawa', 'берава', 'pererenan', 'переренан', 'batu bolong', 'бату болонг'],
+  seseh: ['seseh', 'сесе', 'сесех', 'cemagi', 'чемаги'],
+  sanur: ['sanur', 'санур'],
+  jimburan: ['jimbaran', 'jimburan', 'джимбаран'],
+  uluwatu: ['uluwatu', 'улувату', 'bingin', 'бингин', 'pecatu', 'пекату', 'padang padang', 'паданг паданг', 'balangan', 'баланган'],
+  nusa_dua: ['nusa dua', 'нуса дуа'],
+  Ungasan: ['ungasan', 'унгасан'],
+  denpasar: ['denpasar', 'денпасар'],
+  ubud: ['ubud', 'убуд'],
+  kintamani: ['kintamani', 'кинтамани'],
+  lovina: ['lovina', 'ловина'],
+  amed: ['amed', 'амед'],
+  nusa_penida: ['nusa penida', 'нуса пенида', 'пенида'],
+  ceningan: ['ceningan', 'ченинган'],
+  lembongan: ['lembongan', 'лембонган'],
+  gili_trawangan: ['gili trawangan', 'гили траванган'],
+  gili_meno: ['gili meno', 'гили мено'],
+  gili_air: ['gili air', 'гили эйр', 'гили аир'],
+  kerobokan: ['kerobokan', 'керобокан']
+};
+
+// The district named first in the text, or ''.
+export const findDistrictInText = (text: string, districts: string[]) => {
+  const lower = text.toLowerCase();
+  let best = { district: '', at: Infinity };
+  for (const district of districts) {
+    for (const name of DISTRICT_NAMES[district] || [district.replace(/_/g, ' ').toLowerCase()]) {
+      const match = new RegExp(`(^|[^\\p{L}])${name.replace(/ /g, '[\\s-]+')}`, 'u').exec(lower);
+      if (match && match.index < best.at) best = { district, at: match.index };
+    }
+  }
+  return best.district;
+};
+
 // ---------- contacts (by code, no model) ----------
 
 const PHONE_RE = /(?<![\w/])(\+?\d[\d\s\-().]{7,18}\d)(?![\w/])/g;
@@ -506,6 +545,10 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   }
 
   const { fields } = sectionSchema(section, sub);
+  // No exact address in posts: the listing gets the centre of its district as the map point.
+  const district = schema.districts.includes(info.district)
+    ? info.district
+    : findDistrictInText(`${info.title || ''}\n${details.address || ''}\n${post.text}`, schema.districts);
   const username = contacts.authorUsername || contacts.usernames[0] || undefined;
   const listing: Listing = {
     id: listingIdForPost(post),
@@ -515,7 +558,8 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     subCategory: sub,
     title: String(info.title || post.text.slice(0, 60)).trim(),
     description: String(details.description || post.text).trim(),
-    district: schema.districts.includes(info.district) ? info.district : '',
+    district,
+    ...(schema.districtCenters[district] ? { locationCoords: schema.districtCenters[district] } : {}),
     address: details.address || '',
     images: [],
     photoIds: post.photoIds,

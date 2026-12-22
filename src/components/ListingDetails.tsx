@@ -1069,7 +1069,11 @@ export default function ListingDetails({
 
   // Imported Telegram posts have no WhatsApp number: the buttons open Telegram or WhatsApp with a ready
   // message and a link to the listing on this site. The user picks the recipient in the app.
-  const hasContactButtons = listing.importSource === 'telegram' || listing.importSource === 'site' || Boolean(listing.telegramUsername);
+  // Each button is shown only when the listing has that contact.
+  const hasTelegramContact = Boolean(listing.telegramUsername);
+  const hasWhatsappContact = Boolean((listing.whatsappNumber || '').replace(/[^0-9]/g, ''));
+  const isImportedListing = listing.importSource === 'telegram' || listing.importSource === 'site';
+  const hasContactButtons = (isImportedListing && hasWhatsappContact) || hasTelegramContact;
   const openImportedMessage = (channel: 'telegram' | 'whatsapp') => {
     // The prefilled message is always in English, like the WhatsApp booking message.
     const intro = `Bali Base. Hello! I am writing about your listing: ${listing.title}.`;
@@ -3365,20 +3369,24 @@ export default function ListingDetails({
                   )}
                   {hasContactButtons && (
                     <div className="flex flex-col gap-2">
+                      {hasTelegramContact && (
                       <button type="button" onClick={() => openImportedMessage('telegram')} className="w-full py-3.5 rounded-2xl font-sans font-bold text-xs shadow-md bg-[#229ED9] text-white hover:opacity-90 transition cursor-pointer flex items-center justify-center gap-2">
                         <TelegramIcon />
                         <span>{tr('details.imported.telegram')}</span>
                       </button>
+                      )}
+                      {hasWhatsappContact && (
                       <button type="button" onClick={() => openImportedMessage('whatsapp')} className="w-full py-3.5 rounded-2xl font-sans font-bold text-xs shadow-md bg-[#2F7D69] text-white hover:opacity-90 transition cursor-pointer flex items-center justify-center gap-2">
                         <WhatsAppIcon />
                         <span>{tr('details.imported.whatsapp')}</span>
                       </button>
+                      )}
                     </div>
                   )}
                   <button
                     disabled={orderPlaced}
                     onClick={handleWhatsAppClick}
-                    hidden={hasContactButtons}
+                    hidden={hasContactButtons || isImportedListing}
                     className={`w-full py-3.5 rounded-2xl font-sans font-bold text-xs shadow-md transition duration-200 flex items-center justify-center gap-2 active:scale-97 cursor-pointer ${orderPlaced
                       ? 'bg-emerald-600 text-white'
                       : 'bg-[#2F7D69]/100 text-white hover:bg-emerald-600 hover:shadow-lg'
@@ -3470,20 +3478,22 @@ export default function ListingDetails({
 
             {hasContactButtons && (
               <div className="flex flex-1 gap-2">
-                <button type="button" onClick={() => openImportedMessage('telegram')} className="flex-1 py-3.5 rounded-xl font-sans font-extrabold text-xs shadow-sm bg-[#229ED9] text-white active:scale-95 transition cursor-pointer flex items-center justify-center gap-1.5">
+                {hasTelegramContact && (
+                <button type="button" onClick={() => openImportedMessage('telegram')} aria-label={tr('details.imported.telegram')} title={tr('details.imported.telegram')} className="flex-1 py-3.5 rounded-xl font-sans font-extrabold text-xs shadow-sm bg-[#229ED9] text-white active:scale-95 transition cursor-pointer flex items-center justify-center gap-1.5">
                   <TelegramIcon />
-                  <span>{tr('details.imported.telegram')}</span>
                 </button>
-                <button type="button" onClick={() => openImportedMessage('whatsapp')} className="flex-1 py-3.5 rounded-xl font-sans font-extrabold text-xs shadow-sm bg-[#2F7D69] text-white active:scale-95 transition cursor-pointer flex items-center justify-center gap-1.5">
+                )}
+                {hasWhatsappContact && (
+                <button type="button" onClick={() => openImportedMessage('whatsapp')} aria-label={tr('details.imported.whatsapp')} title={tr('details.imported.whatsapp')} className="flex-1 py-3.5 rounded-xl font-sans font-extrabold text-xs shadow-sm bg-[#2F7D69] text-white active:scale-95 transition cursor-pointer flex items-center justify-center gap-1.5">
                   <WhatsAppIcon />
-                  <span>{tr('details.imported.whatsapp')}</span>
                 </button>
+                )}
               </div>
             )}
             <button
               disabled={orderPlaced}
               onClick={handleWhatsAppClick}
-              hidden={hasContactButtons}
+              hidden={hasContactButtons || isImportedListing}
               className={`flex-1 py-3.5 rounded-xl font-sans font-extrabold text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition ${orderPlaced
                 ? 'bg-emerald-600 text-white'
                 : 'bg-[#2F7D69]/100 text-white hover:bg-emerald-600'

@@ -56,6 +56,8 @@ export type SiteSchema = {
   transport: { subcategories: Array<{ id: string; label: string }>; options: Record<string, string[]> };
   investments: { subcategories: Array<{ id: string; label: string; fields: SchemaField[] }> };
   districts: string[];
+  // Map point for a district: the centre of its outline in area.geojson.
+  districtCenters: Record<string, { lat: number; lng: number }>;
 };
 
 // Housing and transport rentals: subcategories of the create wizard (create-wizard/defaultMenu.ts) and the
@@ -152,6 +154,28 @@ const brandNames = (catalog: Record<string, unknown>) => Object.fromEntries(
 
 let cached: SiteSchema | null = null;
 
+type AreaFeature = { properties: { name: string }; geometry: { coordinates: number[][][] } };
+
+// Centre of a GeoJSON ring ([lng, lat] points): area-weighted centroid, or the mean point for a degenerate ring.
+const polygonCenter = (ring: number[][]) => {
+  let area = 0;
+  let x = 0;
+  let y = 0;
+  for (let index = 0; index < ring.length - 1; index += 1) {
+    const [x0, y0] = ring[index];
+    const [x1, y1] = ring[index + 1];
+    const cross = x0 * y1 - x1 * y0;
+    area += cross;
+    x += (x0 + x1) * cross;
+    y += (y0 + y1) * cross;
+  }
+  if (Math.abs(area) < 1e-12) {
+    const mean = (axis: number) => ring.reduce((sum, point) => sum + point[axis], 0) / ring.length;
+    return { lat: mean(1), lng: mean(0) };
+  }
+  return { lat: y / (3 * area), lng: x / (3 * area) };
+};
+
 export const getSiteSchema = (): SiteSchema => {
   if (cached) return cached;
   const classifiedEn = getClassifiedSpecialTranslations('en');
@@ -166,6 +190,8 @@ export const getSiteSchema = (): SiteSchema => {
     ...brandNames(ELECTRONICS_BRANDS as Record<string, unknown>),
     ...brandNames(MARKET_TRANSPORT_BRANDS as Record<string, unknown>)
   };
+
+  const areas = JSON.parse(readFileSync(path.resolve(APP_SRC, '../area.geojson'), 'utf8')).features as AreaFeature[];
 
   cached = {
     ads: {
@@ -234,8 +260,8 @@ export const getSiteSchema = (): SiteSchema => {
         ]
       }))
     },
-    districts: JSON.parse(readFileSync(path.resolve(APP_SRC, '../area.geojson'), 'utf8'))
-      .features.map((feature: { properties: { name: string } }) => feature.properties.name)
+    districts: areas.map(feature => feature.properties.name),
+    districtCenters: Object.fromEntries(areas.map(feature => [feature.properties.name, polygonCenter(feature.geometry.coordinates[0])]))
   };
   return cached;
 };
