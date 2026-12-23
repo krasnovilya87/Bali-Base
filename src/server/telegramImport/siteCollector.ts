@@ -98,7 +98,12 @@ const listingLinks = (html: string, base: URL) => {
     if (!/\d{3,}|[a-z0-9]+-[a-z0-9]+-[a-z0-9]+/i.test(url.pathname + url.search)) continue;
     if (!links.includes(url.href)) links.push(url.href);
   }
-  return links;
+  // Listings usually live under the address of the list page (".../villa/monthly/canggu/..."), while menus and
+  // articles do not: those links go first, so a scan does not spend its page limit on articles.
+  const basePath = base.pathname.replace(/\/+$/, '');
+  if (!basePath) return links;
+  const under = (link: string) => new URL(link).pathname.startsWith(`${basePath}/`);
+  return [...links.filter(under), ...links.filter(link => !under(link))];
 };
 
 const publishedDate = (html: string) => {
