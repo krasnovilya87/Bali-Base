@@ -12,6 +12,9 @@ export type TelegramPost = {
   messageIds: number[];
   photoIds: number[];
   date: string;
+  // When the post or page was published at its source; absent when the source does not say.
+  // `date` above always has a value (for a site page without a date it is the time of the scan).
+  publishedAt?: string;
   text: string;
   sender: TelegramSender | null;
   url: string;
@@ -633,6 +636,8 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     yearBuilt: 'other',
     interiorStyle: 'basic',
     createdAt: post.date,
+    // Shown on the listing as its publication date; only set when the source gave a real date.
+    sourcePublishedAt: post.source === 'site' ? post.publishedAt : (post.publishedAt || post.date),
     sourceUrl: post.url,
     sourceChannel: post.channel,
     sourceMessageId: post.messageId,

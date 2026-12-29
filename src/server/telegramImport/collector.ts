@@ -88,6 +88,7 @@ export const collectChannel = async (
       messageIds: parts.map(part => part.id),
       photoIds,
       date: new Date(main.date * 1000).toISOString(),
+      publishedAt: new Date(main.date * 1000).toISOString(),
       text,
       sender: describeSender(await main.getSender().catch(() => undefined)),
       url: `https://t.me/${channel}/${main.id}`
