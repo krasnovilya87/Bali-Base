@@ -106,10 +106,11 @@ const listingLinks = (html: string, base: URL) => {
   return [...links.filter(under), ...links.filter(link => !under(link))];
 };
 
-const publishedDate = (html: string) => {
+// The page's own publication date, or undefined when the page does not give one.
+const publishedDate = (html: string): string | undefined => {
   const raw = meta(html, 'article:published_time') || html.match(/<time[^>]+datetime=["']([^"']+)["']/i)?.[1] || '';
   const time = Date.parse(raw);
-  return Number.isFinite(time) && time <= Date.now() ? new Date(time).toISOString() : new Date().toISOString();
+  return Number.isFinite(time) && time <= Date.now() ? new Date(time).toISOString() : undefined;
 };
 
 /**
@@ -134,7 +135,8 @@ export const collectSite = async (
     try {
       const url = new URL(link);
       const html = await fetchHtml(link);
-      const date = publishedDate(html);
+      const publishedAt = publishedDate(html);
+      const date = publishedAt || new Date().toISOString();
       if (Date.parse(date) < since) continue;
       const title = meta(html, 'og:title') || decodeEntities(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim();
       const description = meta(html, 'og:description');
@@ -150,6 +152,7 @@ export const collectSite = async (
         photoIds: [],
         photoUrls: pageImages(html, url),
         date,
+        publishedAt,
         text,
         sender: null,
         url: link,

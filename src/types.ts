@@ -69,6 +69,11 @@ export interface Listing {
   ownerId: string;
   // Set on posts imported from outside the site (Telegram); they are moderated before release.
   importSource?: string;
+  // Imported listings: the post or page they came from, when they were imported,
+  // and when they were published at that source (absent when the source gave no date).
+  sourceUrl?: string;
+  importedAt?: string;
+  sourcePublishedAt?: string;
   // Seller's Telegram username (without @), shown as a Telegram contact button.
   telegramUsername?: string;
   // Category L1

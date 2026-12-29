@@ -21,6 +21,7 @@ import { isListingUnavailableForDates } from '../utils/bookingAvailability';
 import { DEFAULT_LANGUAGE, LanguageCode } from '../i18n';
 import { useTranslatedDescription } from '../hooks/useTranslatedDescription';
 import { useI18n } from '../i18nContext';
+import { listingPublishedDate } from '../utils/listingPublishedDate';
 import { useAuth } from '../auth/AuthContext';
 import { useFavoriteListings } from '../hooks/useFavoriteListings';
 import { auth } from '../firebase';
@@ -148,6 +149,7 @@ type TransportBookingNotice = {
   showSearchAction?: boolean;
 };
 
+const PUBLISHED_DATE_LOCALES: Record<string, string> = { EN: 'en-US', ID: 'id-ID', RU: 'ru-RU', FR: 'fr-FR', DE: 'de-DE' };
 const NEARBY_CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 183;
 const LISTING_NOTES_STORAGE_PREFIX = 'bali_base_listing_notes';
 const HELMET_SIZE_OPTIONS: HelmetSize[] = ['none', 'S', 'M', 'L', 'XL'];
@@ -452,6 +454,11 @@ export default function ListingDetails({
   const [reviewError, setReviewError] = useState<string>('');
   const [reviewSaved, setReviewSaved] = useState<boolean>(false);
   const { translatedDescription, isTranslating } = useTranslatedDescription(listing.description, activeLanguage);
+  const publishedDate = listingPublishedDate(listing);
+  const publishedDateText = publishedDate
+    ? new Intl.DateTimeFormat(PUBLISHED_DATE_LOCALES[activeLanguage] || 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+      .format(new Date(publishedDate))
+    : '';
 
   const visibleHeroPhotoIndexes = listing.images
     .map((_, idx) => idx)
@@ -2708,6 +2715,9 @@ export default function ListingDetails({
                   </p>
                   {isTranslating && (
                     <span className="text-[10px] font-bold text-gray-400">{tr('common.loading')}</span>
+                  )}
+                  {publishedDateText && (
+                    <p className="text-[10px] text-gray-400">{tr('details.publishedAt', { date: publishedDateText })}</p>
                   )}
                 </div>
 
