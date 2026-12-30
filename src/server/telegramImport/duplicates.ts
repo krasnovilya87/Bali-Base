@@ -36,12 +36,15 @@ export const similarity = (a: string, b: string) => {
   return (2 * matches(a, b)) / (a.length + b.length);
 };
 
+// The title as the post had it: the title on the card is unified (titles.ts), so different offers may share it.
+export const comparedTitle = (listing: Listing) => String(listing.sourceTitle || listing.title || '');
+
 // The same event posted again (often by different people): same date and a near-identical title.
 const sameEvent = (a: Listing, b: Listing) => {
   const dateA = a.classifiedAttributes?.afisha_event_date;
   if (!dateA || dateA !== b.classifiedAttributes?.afisha_event_date) return false;
-  const titleA = norm(a.title);
-  const titleB = norm(b.title);
+  const titleA = norm(comparedTitle(a));
+  const titleB = norm(comparedTitle(b));
   if (!titleA || !titleB) return false;
   return titleA === titleB || similarity(titleA, titleB) >= 0.8;
 };
@@ -87,7 +90,7 @@ const sameTopic = (a: Listing, b: Listing) => a.category === b.category
 const OBJECT_SECTIONS = new Set(['housing', 'transport', 'investments']);
 const TITLE_OVERLAP = 0.5;
 // Runs of digits in a title: "2BR" and "2 спальни" both give 2, "ZX25R" gives 25.
-const titleNumbers = (listing: Listing) => new Set(norm(listing.title || '').match(/\d+/g) || []);
+const titleNumbers = (listing: Listing) => new Set(norm(comparedTitle(listing)).match(/\d+/g) || []);
 
 // Signs of two different offers from one seller (an agency posting different villas from one template):
 // prices more than 10% apart, another district, another model.
@@ -108,7 +111,7 @@ const differentOffer = (a: Listing, b: Listing) => {
     && a.sourceUrl && b.sourceUrl && a.sourceUrl !== b.sourceUrl) return true;
   // Rental and property agencies post many objects with one contact and one template text:
   // there the titles have to name the same object too.
-  if (OBJECT_SECTIONS.has(a.category) && keywordOverlap(a.title || '', b.title || '') < TITLE_OVERLAP) return true;
+  if (OBJECT_SECTIONS.has(a.category) && keywordOverlap(comparedTitle(a), comparedTitle(b)) < TITLE_OVERLAP) return true;
   return false;
 };
 
@@ -133,7 +136,7 @@ export const isDuplicateListing = (a: Listing, b: Listing) => {
   if (textSimilarity >= REPOST_TEXT_SIMILARITY) return true;
   if (!sameTopic(a, b)) return false;
   return textSimilarity >= DUPLICATE_TEXT_SIMILARITY
-    || keywordOverlap(`${a.title} ${a.description}`, `${b.title} ${b.description}`) >= DUPLICATE_KEYWORD_OVERLAP;
+    || keywordOverlap(`${comparedTitle(a)} ${a.description}`, `${comparedTitle(b)} ${b.description}`) >= DUPLICATE_KEYWORD_OVERLAP;
 };
 
 export const mergeReposts = (listings: Listing[]) => {

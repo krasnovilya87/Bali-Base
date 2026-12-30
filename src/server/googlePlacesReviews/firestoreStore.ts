@@ -69,11 +69,13 @@ export const canSpendGooglePlacesRequest = async (
 export const logSuccessfulGooglePlacesRequest = async ({
   listingId,
   placeId,
-  purpose
+  purpose,
+  fieldMask = 'id,rating,userRatingCount,reviews'
 }: {
   listingId: string;
   placeId: string;
   purpose: GooglePlacesRequestPurpose;
+  fieldMask?: string;
 }) => {
   const monthKey = getCurrentMonthKey();
   const usageRef = getUsageDocRef(monthKey);
@@ -91,7 +93,7 @@ export const logSuccessfulGooglePlacesRequest = async ({
       listingId,
       placeId,
       purpose,
-      fieldMask: 'id,rating,userRatingCount,reviews',
+      fieldMask,
       createdAt: now
     });
     transaction.set(usageRef, {

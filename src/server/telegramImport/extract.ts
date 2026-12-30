@@ -2,6 +2,8 @@
 // field of that subcategory), then validation against the site schema and merging of reposts.
 import { askModel, type LogFn, type StopCheck } from './ai';
 import { getSiteSchema, type SchemaField, type VehicleModel } from './schema';
+import { ITEM_TITLE_KEYS, TITLE_RULES, unifiedTitle } from './titles';
+import { districtOfPoint, findListingVenue } from './venues';
 import { MOTORCYCLE_OTHER_MODEL_PREFIX } from '../../config/motorcycleCatalog';
 
 export type TelegramSender = { type: string; id?: string; username?: string | null; name?: string | null; phone?: string | null; bot?: boolean };
@@ -269,6 +271,7 @@ Top-level keys:
 ${types ? `- classifiedProductType: one of ${types}` : ''}
 - itemTitle: what exactly is sold, as a catalog title: brand, model and the key spec, no adjectives or price
   (e.g. "Apple iPhone 15 Pro 256 GB", "Honda PCX 160 2022", "IKEA KALLAX shelf"); in English letters
+${ITEM_TITLE_KEYS}
 attributes keys (classified_brand: brand name${brands ? `, prefer one of: ${brands}` : ''}; classified_model: model${models ? `, prefer the catalog spelling: ${models}` : ''}; classified_purchase_year):
 ${fieldsText(fields)}`
     };
@@ -279,6 +282,7 @@ ${fieldsText(fields)}`
       fields: [],
       text: `Service offer, subCategory ${sub}.
 Top-level keys:
+${TITLE_RULES.services}
 - serviceFormats: array of ${list(common.formats)} (provider_place = at the master's place; client_visit = comes to you)
 - serviceLanguages: array of ${list(common.languages)}
 - servicePriceType: one of ${list(common.priceType)}
@@ -299,9 +303,10 @@ attributes: {}`
       fields,
       text: `Event, subCategory ${sub}.
 Top-level keys:
+${TITLE_RULES.afisha}
 - eventDate: "YYYY-MM-DD" date of the event (the post was published on {posted}; resolve "tomorrow", "Saturday" etc. from it; null if no date)
 - eventEndDate: "YYYY-MM-DD" for multi-day events, else null
-- venueName: name of the place (club, cafe, studio) or null
+- venueName: name of the place where the event is held (club, beach club, cafe, studio, e.g. 'Savaya', 'Nuanu') as written in the post, or null
 - address: address or area text or null
 attributes keys (afisha_start_time as "HH:MM"; afisha_registration_url only a real http link):
 ${fieldsText(fields)}`
@@ -378,7 +383,7 @@ ${fieldsText(fields)}`
   }
   const item = schema.life.subcategories.find(candidate => candidate.id === sub);
   const fields = item?.fields || [];
-  return { fields, text: `Community post, subCategory ${sub}.\nattributes keys:\n${fieldsText(fields) || '(none)'}` };
+  return { fields, text: `Community post, subCategory ${sub}.\nTop-level keys:\n${TITLE_RULES.life}\nattributes keys:\n${fieldsText(fields) || '(none)'}` };
 };
 
 const PASS2_RULES = `Fill structured fields of BaliBase listings from Telegram posts.
@@ -654,10 +659,14 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   }
 
   const { fields } = sectionSchema(section, sub);
-  // No exact address in posts: the listing gets the centre of its district as the map point.
-  const district = schema.districts.includes(info.district)
+  // The map point is the well-known place named in the post, else the centre of the district.
+  const eventVenue = section === 'afisha' ? shortText(details.venueName, 120) : undefined;
+  const venue = findListingVenue({ section, venueName: eventVenue, address: details.address, title: info.title, text: post.text });
+  const namedDistrict = schema.districts.includes(info.district)
     ? info.district
     : findDistrictInText(`${info.title || ''}\n${details.address || ''}\n${post.text}`, schema.districts);
+  const district = venue ? districtOfPoint(venue.point, namedDistrict) : namedDistrict;
+  const locationCoords = venue?.point || schema.districtCenters[district];
   const username = contacts.authorUsername || contacts.usernames[0] || undefined;
   const listing: Listing = {
     id: listingIdForPost(post),
@@ -668,7 +677,9 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     title: String(info.title || post.text.slice(0, 60)).trim(),
     description: String(details.description || post.text).trim(),
     district,
-    ...(schema.districtCenters[district] ? { locationCoords: schema.districtCenters[district] } : {}),
+    ...(locationCoords ? { locationCoords } : {}),
+    // An event place that is not in venues.ts is looked up before the upload (venueLookup.ts); not saved.
+    venueQuery: venue ? undefined : eventVenue,
     address: details.address || '',
     images: [],
     photoIds: post.photoIds,
@@ -822,11 +833,18 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     const attributes: Record<string, unknown> = cleanAttributes(details.attributes, fields, null);
     attributes.afisha_event_date = eventDate;
     if (endDate !== eventDate) attributes.afisha_event_end_date = endDate;
-    if (details.venueName) attributes.afisha_venue_name = String(details.venueName);
+    const venueName = eventVenue || venue?.name;
+    if (venueName) attributes.afisha_venue_name = venueName;
     listing.classifiedAttributes = attributes;
     listing.expirationDate = new Date(Date.parse(`${endDate}T00:00:00Z`) + 86_400_000).toISOString();
   } else {
     listing.classifiedAttributes = cleanAttributes(details.attributes, fields, null);
+  }
+  // Different villas of one agency can get the same unified title: duplicates are compared by the title of the post.
+  const title = unifiedTitle(listing, details);
+  if (title !== listing.title) {
+    listing.sourceTitle = listing.title;
+    listing.title = title;
   }
   return { listing: Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined && value !== null)) };
 };

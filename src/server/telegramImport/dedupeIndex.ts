@@ -6,7 +6,7 @@
 // rebuilds the copy; after that each run adds the listings it creates.
 import { adminDb } from '../firebaseAdmin';
 import { SECTIONS, type Listing } from './extract';
-import { groupDuplicates, isDuplicateListing } from './duplicates';
+import { comparedTitle, groupDuplicates, isDuplicateListing } from './duplicates';
 
 const IMPORT = adminDb.collection('telegram_import');
 const COLLECTIONS = ['housing_for_rent_listing', 'transport_for_rent', 'services', 'market'];
@@ -27,7 +27,7 @@ export const toEntry = (collection: string, id: string, listing: Listing): Dedup
   category: listing.category,
   subCategory: listing.subCategory,
   serviceSubcategory: listing.serviceSubcategory,
-  title: short(listing.title, 150),
+  title: short(comparedTitle(listing), 150),
   description: short(listing.description, 500), // the rule compares the first 500 characters
   contacts: {
     authorId: listing.contacts?.authorId || null,

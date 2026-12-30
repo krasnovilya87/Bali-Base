@@ -69,6 +69,8 @@ export type SiteSchema = {
   districts: string[];
   // Map point for a district: the centre of its outline in area.geojson.
   districtCenters: Record<string, { lat: number; lng: number }>;
+  // Outline of a district: [lng, lat] points.
+  districtOutlines: Record<string, number[][]>;
 };
 
 // Housing and transport rentals: subcategories of the create wizard (create-wizard/defaultMenu.ts) and the
@@ -333,7 +335,8 @@ export const getSiteSchema = (): SiteSchema => {
       }))
     },
     districts: areas.map(feature => feature.properties.name),
-    districtCenters: Object.fromEntries(areas.map(feature => [feature.properties.name, polygonCenter(feature.geometry.coordinates[0])]))
+    districtCenters: Object.fromEntries(areas.map(feature => [feature.properties.name, polygonCenter(feature.geometry.coordinates[0])])),
+    districtOutlines: Object.fromEntries(areas.map(feature => [feature.properties.name, feature.geometry.coordinates[0]]))
   };
   return cached;
 };

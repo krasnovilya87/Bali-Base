@@ -35,6 +35,7 @@ import {
   type StopCheck,
   type TelegramPost
 } from './extract';
+import { locateEventVenues } from './venueLookup';
 import {
   STOPPED_BY_ADMIN,
   getChannelEntries,
@@ -253,7 +254,7 @@ const uploadListings = async (
         summary.failed += 1;
         continue;
       }
-      const { photoIds: _photoIds, photoChannel: _photoChannel, photoUrls: _photoUrls, ...doc } = listing;
+      const { photoIds: _photoIds, photoChannel: _photoChannel, photoUrls: _photoUrls, venueQuery: _venueQuery, ...doc } = listing;
       await reference.create(JSON.parse(JSON.stringify({
         ...doc,
         ...(autoApprove ? { status: 'active', isApproved: true, approvedAt: new Date().toISOString() } : {}),
@@ -483,6 +484,7 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     stored.forEach(item => {
       if (item.uploaded) uploaded[listingIdForPost(item.post)] = item.uploaded;
     });
+    await locateEventVenues(listings.filter(listing => !uploaded[listing.id]), log, checkStop);
     const autoApprove = await getAutoApprove();
     if (autoApprove) log('auto-approve is on: new listings are published without moderation');
     const dedupe: DedupeState | null = await loadDedupeIndex(log)
