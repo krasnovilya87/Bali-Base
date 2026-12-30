@@ -163,9 +163,31 @@ const getVehicleColorSwatch = (color: string) => ({
 const PRICE_UNLIMITED_MAX = 30000000;
 const PRICE_SNAP_STEPS = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 2000000, 5000000];
 
+// Prices far above the rest (a phone number read as a price, a sale price among rents) would squeeze
+// every other listing into the first bar. Above Q3 + 1.5 IQR on a log scale a price counts as an outlier:
+// it stays in the last bar and in "no upper limit", but does not set the slider's right end.
+const getPriceOutlierCeiling = (prices: number[]) => {
+  const logs = prices.filter(price => price > 0).map(price => Math.log10(price)).sort((a, b) => a - b);
+  if (logs.length === 0) return Infinity;
+  // Too few prices for quartiles: anything over 1000 times the cheapest one is treated as an outlier.
+  if (logs.length < 4) return 10 ** (logs[0] + 3);
+  const quantile = (q: number) => {
+    const position = (logs.length - 1) * q;
+    const lower = Math.floor(position);
+    const upper = Math.ceil(position);
+    return logs[lower] + (logs[upper] - logs[lower]) * (position - lower);
+  };
+  const q1 = quantile(0.25);
+  const q3 = quantile(0.75);
+  const spread = Math.max(q3 - q1, Math.log10(2));
+  return 10 ** (q3 + 1.5 * spread);
+};
+
 // Fit the price slider to the prices of the listings that are left after the other filters.
-const getPriceSliderBounds = (prices: number[], fallbackMaxBound: number) => {
-  if (prices.length === 0) return { minBound: 0, maxBound: fallbackMaxBound, step: 100000 };
+const getPriceSliderBounds = (allPrices: number[], fallbackMaxBound: number) => {
+  if (allPrices.length === 0) return { minBound: 0, maxBound: fallbackMaxBound, step: 100000, hasPricesAbove: false };
+  const outlierCeiling = getPriceOutlierCeiling(allPrices);
+  const prices = allPrices.filter(price => price <= outlierCeiling);
   const lowestPrice = prices.reduce((lowest, price) => Math.min(lowest, price), Infinity);
   const highestPrice = prices.reduce((highest, price) => Math.max(highest, price), 0);
   const span = Math.max(highestPrice - lowestPrice, 1);
@@ -173,7 +195,7 @@ const getPriceSliderBounds = (prices: number[], fallbackMaxBound: number) => {
   const minBound = Math.floor(lowestPrice / step) * step;
   const roundedMaxBound = Math.ceil(highestPrice / step) * step;
   const maxBound = roundedMaxBound - minBound < step ? minBound + step : roundedMaxBound;
-  return { minBound, maxBound, step };
+  return { minBound, maxBound, step, hasPricesAbove: allPrices.some(price => price > maxBound) };
 };
 
 const categoryIconFile = (icon: string) => Array.from(icon)
@@ -332,7 +354,7 @@ export default function HousingFilters({
   const priceScopePrices = priceScopeListings
     .map(getItemFilterPrice)
     .filter(price => Number.isFinite(price) && price >= 0);
-  const { minBound, maxBound, step: priceSnapStep } = getPriceSliderBounds(priceScopePrices, fallbackMaxBound);
+  const { minBound, maxBound, step: priceSnapStep, hasPricesAbove } = getPriceSliderBounds(priceScopePrices, fallbackMaxBound);
   const priceMinGap = priceSnapStep;
   // A handle at the slider's edge means "no limit". A chosen value outside the new bounds sits at the edge;
   // a chosen range that no remaining listing falls into is shown, counted and applied as the full range.
@@ -580,7 +602,8 @@ export default function HousingFilters({
     const isLastBin = i === numBins - 1;
     const count = priceScopeListings.filter(item => {
       const price = getItemFilterPrice(item);
-      return price >= startPrice && (price < endPrice || (isLastBin && price <= endPrice));
+      // The last bar also holds the outliers above the slider's right end.
+      return price >= startPrice && (price < endPrice || isLastBin);
     }).length;
 
     return {
@@ -683,23 +706,26 @@ export default function HousingFilters({
   };
 
   // Convert and format IDR to friendly display based on currency settings
-  const formatPriceWithMillionLabel = (idrValue: number) => {
+  // orMore adds "+" for the slider's right end when some listings cost more than it.
+  const formatPriceWithMillionLabel = (idrValue: number, orMore = false) => {
     const converted = Math.round(idrValue * currencyRate);
+    const plus = orMore ? '+' : '';
     if (currencyRate === 1) {
       const million = idrValue / 1000000;
       const decimals = million < 0.1 ? 3 : million < 1 ? 2 : 1;
-      return `${parseFloat(million.toFixed(decimals))} ${tr('filters.millionRp')}`;
+      return `${parseFloat(million.toFixed(decimals))}${plus} ${tr('filters.millionRp')}`;
     } else {
-      return `${converted.toLocaleString()} ${currencySymbol}`;
+      return `${converted.toLocaleString()}${plus} ${currencySymbol}`;
     }
   };
+  const isPriceMaxAtEdge = selectedPriceMax >= maxBound;
 
   // 4. Calculate real-time matching listings count
   const hasPriceFilter = category !== 'life' || subCategory === 'life_jobs';
   const matchingCount = priceScopeListings.filter(item => {
     if (!hasPriceFilter) return true;
     const price = getItemFilterPrice(item);
-    return price >= selectedPriceMin && price <= selectedPriceMax;
+    return price >= selectedPriceMin && (isPriceMaxAtEdge || price <= selectedPriceMax);
   }).length;
 
   // Every panel filter except price. A function declaration, so the price slider above can use it.
@@ -1137,7 +1163,7 @@ export default function HousingFilters({
                 </div>
                 <div>
                   <span className="pl inline-flex text-xs font-semibold text-[#FF7A50] bg-[#FF7A50]/10 px-2.5 py-1 rounded-lg">
-                    {formatPriceWithMillionLabel(selectedPriceMin)} - {formatPriceWithMillionLabel(selectedPriceMax)} {pricePeriodLabel}
+                    {formatPriceWithMillionLabel(selectedPriceMin)} - {formatPriceWithMillionLabel(selectedPriceMax, isPriceMaxAtEdge && hasPricesAbove)} {pricePeriodLabel}
                   </span>
                 </div>
               </div>
@@ -1153,7 +1179,7 @@ export default function HousingFilters({
                       <div 
                         key={idx} 
                         className="flex-1 flex flex-col justify-end h-full group"
-                        title={tr('filters.offersInRange', { count: bin.count, start: formatPriceWithMillionLabel(bin.startPrice), end: formatPriceWithMillionLabel(bin.endPrice) })}
+                        title={tr('filters.offersInRange', { count: bin.count, start: formatPriceWithMillionLabel(bin.startPrice), end: formatPriceWithMillionLabel(bin.endPrice, idx === histogramBins.length - 1 && hasPricesAbove) })}
                       >
                         <div 
                           className={`w-full rounded-t-[3px] transition-all duration-300 ${
@@ -1218,7 +1244,7 @@ export default function HousingFilters({
                 {renderSliderScaleLabels([
                   formatPriceWithMillionLabel(minBound),
                   formatPriceWithMillionLabel(Math.round((minBound + maxBound) / 2)),
-                  formatPriceWithMillionLabel(maxBound)
+                  formatPriceWithMillionLabel(maxBound, hasPricesAbove)
                 ])}
               </div>
             </div>
