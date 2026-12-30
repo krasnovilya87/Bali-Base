@@ -587,6 +587,7 @@ const de: TranslationDictionary = {
   "details.myNotes": "Meine Notizen",
   "details.myNotesPlaceholder": "Schreiben Sie eine private Notiz zu diesem Objekt...",
   "details.descriptionTitle": "Beschreibung",
+  "details.publishedAt": "Veröffentlicht am {date}",
   "details.characteristicsTitle": "Eigenschaften & Bedingungen",
   "details.marketCharacteristicsTitle": "Eigenschaften",
   "details.investmentCharacteristicsTitle": "Eigenschaften und Bedingungen",

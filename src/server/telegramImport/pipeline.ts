@@ -9,6 +9,15 @@ import { DEFAULT_FIRST_DAYS, collectChannel, connectTelegram, downloadPhotos, is
 import { isDue } from './schedule';
 import { collectSite, downloadPhotoUrls } from './siteCollector';
 import {
+  confirmEntry,
+  findExistingDuplicate,
+  hideExistingDuplicates,
+  loadDedupeIndex,
+  saveDedupeIndex,
+  toEntry,
+  type DedupeEntry
+} from './dedupeIndex';
+import {
   PROPERTY_SECTIONS,
   SECTIONS,
   buildListing,
@@ -133,6 +142,8 @@ const removeDuplicates = async (entries: UploadedEntry[], summary: ImportSummary
 };
 
 type ClientGetter = () => Promise<TelegramClient>;
+// Imported listings already on the site (see dedupeIndex.ts) and the sections changed by this run.
+type DedupeState = { bySection: Record<string, DedupeEntry[]>; changed: Set<string>; rebuilt: boolean };
 
 // Photos of a listing: from Telegram messages, or from the image URLs of a web page.
 const listingPhotos = async (getClient: ClientGetter, listing: Listing) => (listing.photoUrls?.length
@@ -146,6 +157,7 @@ const uploadListings = async (
   log: (line: string) => void,
   checkStop: StopCheck,
   autoApprove: boolean,
+  dedupe: DedupeState | null,
   onProgress: (done: number, summary: ImportSummary) => Promise<void>
 ): Promise<ImportSummary> => {
   const summary: ImportSummary = {
@@ -199,6 +211,23 @@ const uploadListings = async (
         await remember(relatedIds, entry);
         continue;
       }
+      // The same offer already on the site from an earlier post (same contact, similar text, same topic):
+      // nothing new is written, the listing on the site is lifted as fresh instead.
+      const twin = dedupe ? findExistingDuplicate(dedupe.bySection, listing) : null;
+      if (twin) {
+        if (await confirmEntry(dedupe!.bySection, twin)) {
+          if (!DRY_RUN && listing.createdAt > String(twin.createdAt || '')) {
+            await adminDb.collection(twin.collection).doc(twin.id)
+              .set({ pushedAt: listing.createdAt }, { merge: true })
+              .catch(error => log(`repost update failed for ${twin.id}: ${error.message}`));
+          }
+          await remember(relatedIds, { collection: twin.collection, docId: twin.id, uploadedAt: new Date().toISOString() });
+          summary.reposts += 1;
+          log(`= ${section}: ${listing.title} is a duplicate of ${twin.id}, not created`);
+          continue;
+        }
+        dedupe!.changed.add(section);
+      }
       if (DRY_RUN) {
         const photos = await listingPhotos(getClient, listing).catch(() => []);
         log(`[dry run] would create ${section}: ${listing.title} (${photos.length} photos downloaded)`);
@@ -233,6 +262,11 @@ const uploadListings = async (
         importedAt: new Date().toISOString()
       })));
       await remember(relatedIds, entry);
+      if (dedupe) {
+        dedupe.bySection[section] = [...(dedupe.bySection[section] || []),
+          toEntry(collection, listing.id, { ...listing, status: autoApprove ? 'active' : listing.status })];
+        dedupe.changed.add(section);
+      }
       summary.created[section] += 1;
       log(`+ ${section}${autoApprove ? ' (published)' : ''}: ${listing.title} (${images.length} photos)`);
     } catch (error: any) {
@@ -451,12 +485,29 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     });
     const autoApprove = await getAutoApprove();
     if (autoApprove) log('auto-approve is on: new listings are published without moderation');
+    const dedupe: DedupeState | null = await loadDedupeIndex(log)
+      .then(index => ({ ...index, changed: new Set<string>() }))
+      .catch(error => {
+        log(`duplicate index not loaded, new listings are checked only against this run: ${error.message}`);
+        return null;
+      });
     await startPhase('upload', listings.length);
-    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop, autoApprove, async (done, current) => {
+    const summary = await uploadListings(getClient, listings, uploaded, log, checkStop, autoApprove, dedupe, async (done, current) => {
       progress.done = done;
       progress.created = current.created;
       await saveProgress();
     });
+    // Duplicates already on the site (from earlier runs, before this rule) are hidden right after the upload.
+    if (dedupe) {
+      try {
+        const { hidden, changed } = await hideExistingDuplicates(dedupe.bySection, DRY_RUN, log);
+        summary.removed += hidden;
+        changed.forEach(section => dedupe.changed.add(section));
+        if (!DRY_RUN) await saveDedupeIndex(dedupe.bySection, dedupe.rebuilt ? SECTIONS : dedupe.changed, dedupe.rebuilt);
+      } catch (error: any) {
+        log(`duplicate check of the site failed: ${error.message}`);
+      }
+    }
     // Listings now in the base, per source.
     stored.forEach(item => {
       if (uploaded[listingIdForPost(item.post)]) uploadedKeys.add(item.post.key);

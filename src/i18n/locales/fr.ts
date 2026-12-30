@@ -586,6 +586,7 @@ const fr: TranslationDictionary = {
   "details.myNotes": "Mes notes",
   "details.myNotesPlaceholder": "Ecrivez une note privee sur ce bien...",
   "details.descriptionTitle": "Description",
+  "details.publishedAt": "Publié le {date}",
   "details.characteristicsTitle": "Caractéristiques & conditions",
   "details.marketCharacteristicsTitle": "Caractéristiques",
   "details.investmentCharacteristicsTitle": "Caractéristiques et conditions",

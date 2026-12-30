@@ -38,6 +38,7 @@ type AppOverlaysProps = {
   handleUpdateListing: (listing: Listing) => void | Promise<void>;
   handleUpdateMenuOverrides: (newOverrides: any) => Promise<void>;
   listings: Listing[];
+  priceScopeListings: Listing[];
   menuOverrides: any;
   onRequireAuth: (reasonKey?: string, afterAuth?: () => void) => boolean;
   onSelectedListingClose: () => void;
@@ -113,6 +114,7 @@ export default function AppOverlays({
   handleUpdateListing,
   handleUpdateMenuOverrides,
   listings,
+  priceScopeListings,
   menuOverrides,
   onRequireAuth,
   onSelectedListingClose,
@@ -210,6 +212,7 @@ export default function AppOverlays({
       {showFiltersModal && (
         <HousingFilters
           listings={listings}
+          scopeListings={priceScopeListings}
           category={currentL1}
           subCategory={primaryL2}
           selectedSubCategories={currentL2}

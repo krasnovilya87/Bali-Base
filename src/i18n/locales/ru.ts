@@ -590,6 +590,7 @@ const ru: TranslationDictionary = {
   "details.myNotes": "Мои заметки",
   "details.myNotesPlaceholder": "Напишите личную заметку об этом объекте...",
   "details.descriptionTitle": "Описание",
+  "details.publishedAt": "Опубликовано {date}",
   "details.characteristicsTitle": "Характеристики & условия",
   "details.marketCharacteristicsTitle": "Характеристики",
   "details.investmentCharacteristicsTitle": "Характеристики и условия",

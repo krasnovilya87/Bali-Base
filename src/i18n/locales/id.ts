@@ -586,6 +586,7 @@ const id: TranslationDictionary = {
   "details.myNotes": "Catatan saya",
   "details.myNotesPlaceholder": "Tulis catatan pribadi tentang properti ini...",
   "details.descriptionTitle": "Deskripsi",
+  "details.publishedAt": "Dipublikasikan {date}",
   "details.characteristicsTitle": "Karakteristik & syarat",
   "details.marketCharacteristicsTitle": "Karakteristik",
   "details.investmentCharacteristicsTitle": "Karakteristik dan ketentuan",

@@ -12,6 +12,9 @@ export type TelegramPost = {
   messageIds: number[];
   photoIds: number[];
   date: string;
+  // When the post or page was published at its source; absent when the source does not say.
+  // `date` above always has a value (for a site page without a date it is the time of the scan).
+  publishedAt?: string;
   text: string;
   sender: TelegramSender | null;
   url: string;
@@ -462,6 +465,37 @@ const pickMany = (value: unknown, allowed: string[]) => {
   return values.length ? values : undefined;
 };
 
+// A phone number written in the post is sometimes taken for the price (082235219950 -> 82 235 219 950 Rp,
+// "+62 881 038 642 358" -> 62 881 038 642 358 Rp). These are the digit forms of the post's phones a price
+// can come out as: with the country code, and without it and without the leading 0.
+export const phoneDigitForms = (contacts: Pick<Contacts, 'phones'>) => {
+  const forms = new Set<string>();
+  for (const phone of contacts.phones || []) {
+    const digits = String(phone).replace(/\D/g, '');
+    if (digits.length < 8) continue;
+    forms.add(digits);
+    if (digits.startsWith('62')) forms.add(digits.slice(2));
+    if (digits.startsWith('0')) forms.add(digits.slice(1));
+  }
+  return forms;
+};
+
+export const isPhoneNumberPrice = (value: unknown, phoneForms: Set<string>) => {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 10_000_000) return false;
+  const digits = String(Math.round(number));
+  for (const form of phoneForms) {
+    if (digits === form) return true;
+    // A part of the number, or the number with a digit more (two numbers run together).
+    if (digits.length >= 8 && (form.includes(digits) || digits.includes(form))) return true;
+  }
+  return false;
+};
+
+// Rent above these is not a real price (a phone number, a sale price or digits run together).
+const MAX_RENT_PER_DAY_IDR = 100_000_000;
+const MAX_RENT_PER_MONTH_IDR = 3_000_000_000;
+
 const priceIdr = (info: Pass1) => {
   const { price } = info;
   if (typeof price !== 'number' || price <= 0) return 0;
@@ -484,6 +518,8 @@ const NUMBER = '\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+(?:[.,]\\d+)?';
 const MULTIPLIER: Record<string, number> = { jt: 1e6, juta: 1e6, млн: 1e6, mln: 1e6, m: 1e6, лям: 1e6, лимон: 1e6, k: 1e3, к: 1e3, rb: 1e3, тыс: 1e3 };
 const IDR_RE = new RegExp(`(${NUMBER})\\s*(idr|rp\\.?|rupiah|руп\\w*|jt|juta|млн|mln|лям\\w*|лимон\\w*|m|k|к|rb|тыс\\w*)(?![a-zа-яё])`, 'gi');
 const USD_RE = new RegExp(`(?:\\$|usd)\\s?(${NUMBER})`, 'gi');
+// Rent written as "150 day", "150/day", "100rb/hari": three digits before "day" mean thousands of rupiah.
+const PER_DAY_RE = /(?<![\d.,])(\d{3})\s*(?:k|к|rb|ribu)?\s*(?:\/|per\s*|a\s*)?\s*(?:day|hari|день|сутки)(?![a-zа-яё])/gi;
 const PRICE_WORD_RE = /(цена|стоит|продаю|продам|отдам|за|price|harga|sell|for)\W*$/i;
 
 const toNumber = (raw: string) => {
@@ -492,13 +528,24 @@ const toNumber = (raw: string) => {
   return Number(digits.replace(',', '.'));
 };
 
-export const priceFromText = (text: string) => {
+// A plain number that reads as a phone: starts with + or 0 and has 9+ digits ("+62 812...", "0812...").
+const looksLikeWrittenPhone = (text: string, index: number, raw: string) => {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 9) return false;
+  return digits.startsWith('0') || /\+\s*$/.test(text.slice(Math.max(0, index - 2), index));
+};
+
+export const priceFromText = (text: string, phoneForms: Set<string> = new Set()) => {
   const found: Array<{ value: number; currency: 'IDR' | 'USD'; index: number }> = [];
   for (const match of text.matchAll(IDR_RE)) {
     const unit = match[2].toLowerCase();
     const value = toNumber(match[1]) * (MULTIPLIER[unit] || 1);
     if (value >= 10_000) found.push({ value, currency: 'IDR', index: match.index ?? 0 });
   }
+  for (const match of text.matchAll(PER_DAY_RE)) {
+    found.push({ value: Number(match[1]) * 1000, currency: 'IDR', index: match.index ?? 0 });
+  }
+  found.sort((a, b) => a.index - b.index);
   for (const match of text.matchAll(USD_RE)) {
     const value = toNumber(match[1]);
     if (value >= 1 && value <= 100_000) found.push({ value, currency: 'USD', index: match.index ?? 0 });
@@ -507,8 +554,12 @@ export const priceFromText = (text: string) => {
     // A plain amount with thousand separators and no unit, e.g. "Продаю за 2.800.000".
     for (const match of text.matchAll(new RegExp(`(?<![\\d.,])(${NUMBER})(?![\\d])`, 'g'))) {
       const value = toNumber(match[1]);
+      if (looksLikeWrittenPhone(text, match.index ?? 0, match[1])) continue;
       if (value >= 100_000) found.push({ value, currency: 'IDR', index: match.index ?? 0 });
     }
+  }
+  for (let i = found.length - 1; i >= 0; i -= 1) {
+    if (found[i].currency === 'IDR' && isPhoneNumberPrice(found[i].value, phoneForms)) found.splice(i, 1);
   }
   if (!found.length) return null;
   const priced = found.find(item => PRICE_WORD_RE.test(text.slice(Math.max(0, item.index - 20), item.index))) || found[0];
@@ -556,9 +607,12 @@ const catalogBrand = (brand: unknown, brands: string[]) => {
 export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pass1, details: Pass2): { listing?: Listing; reason?: string } => {
   const schema = getSiteSchema();
   const info = normalizeSection(rawInfo);
+  const phoneForms = phoneDigitForms(contacts);
+  // The model sometimes takes a phone number for the price; such a price is dropped.
+  if (isPhoneNumberPrice(priceIdr(info), phoneForms) || isPhoneNumberPrice(info.price, phoneForms)) info.price = null;
   // The model sometimes leaves the price out; the price written in the text is used then.
   if (!priceIdr(info) && info.price_note !== 'free' && info.price !== 0) {
-    const fromText = priceFromText(post.text);
+    const fromText = priceFromText(post.text, phoneForms);
     if (fromText) {
       info.price = fromText.value;
       info.currency = fromText.currency;
@@ -587,8 +641,14 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   let rent: { pricePerDay: number; pricePerMonth?: number } | null = null;
   if (section === 'housing' || section === 'transport') {
     const days = PERIOD_DAYS[String(info.price_period || '')] || (section === 'housing' && price >= 3_000_000 ? 30 : 1);
-    const perDay = positive(details.pricePerDay) || (price && days === 1 ? price : price ? Math.round(price / days) : 0);
-    const perMonth = positive(details.pricePerMonth) || (price && days >= 30 ? Math.round(price * 30 / days) : undefined);
+    const realRent = (value: number | undefined, max: number) => (
+      value && value <= max && !isPhoneNumberPrice(value, phoneForms) ? value : undefined
+    );
+    const perDay = realRent(positive(details.pricePerDay), MAX_RENT_PER_DAY_IDR)
+      || realRent(price && days === 1 ? price : price ? Math.round(price / days) : 0, MAX_RENT_PER_DAY_IDR)
+      || 0;
+    const perMonth = realRent(positive(details.pricePerMonth), MAX_RENT_PER_MONTH_IDR)
+      || realRent(price && days >= 30 ? Math.round(price * 30 / days) : undefined, MAX_RENT_PER_MONTH_IDR);
     if (!perDay && !perMonth) return { reason: 'no_price' };
     rent = { pricePerDay: perDay || Math.round((perMonth || 0) / 30), pricePerMonth: perMonth };
   }
@@ -633,6 +693,8 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     yearBuilt: 'other',
     interiorStyle: 'basic',
     createdAt: post.date,
+    // Shown on the listing as its publication date; only set when the source gave a real date.
+    sourcePublishedAt: post.source === 'site' ? post.publishedAt : (post.publishedAt || post.date),
     sourceUrl: post.url,
     sourceChannel: post.channel,
     sourceMessageId: post.messageId,
@@ -685,7 +747,7 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
     Object.assign(listing, rent, {
       bedroomsCount: positive(details.bedroomsCount),
       roomsTotal: positive(details.roomsTotal),
-      listingDepositAmount: positive(details.listingDepositAmount),
+      listingDepositAmount: isPhoneNumberPrice(details.listingDepositAmount, phoneForms) ? undefined : positive(details.listingDepositAmount),
       poolType: pick(details.poolType, options.poolType),
       kitchenType: pick(details.kitchenType, options.kitchenType),
       territoryType: pick(details.territoryType, options.territoryType),
@@ -735,7 +797,7 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
       roofRack: sub === 'cars' && details.roofRack === true || undefined,
       ...(validYear ? { yearBuilt: String(validYear) } : {}),
       vehicleModelQuantity: positive(details.vehicleModelQuantity),
-      listingDepositAmount: positive(details.listingDepositAmount),
+      listingDepositAmount: isPhoneNumberPrice(details.listingDepositAmount, phoneForms) ? undefined : positive(details.listingDepositAmount),
       // Rental scooters on Bali are automatic.
       vehicleTransmission: pick(details.vehicleTransmission, options.vehicleTransmission) || (sub === 'scooters' ? 'automatic' : undefined),
       vehicleFuelType: pick(details.vehicleFuelType, options.vehicleFuelType),
@@ -769,72 +831,5 @@ export const buildListing = (post: TelegramPost, contacts: Contacts, rawInfo: Pa
   return { listing: Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined && value !== null)) };
 };
 
-// ---------- reposts ----------
-
-const norm = (text: string) => text.toLowerCase().replace(/[\W_]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
-
-// Ratcliff/Obershelp similarity, the same measure as Python's difflib.SequenceMatcher.ratio().
-const similarity = (a: string, b: string) => {
-  if (!a.length && !b.length) return 1;
-  const matches = (left: string, right: string): number => {
-    if (!left.length || !right.length) return 0;
-    let best = 0;
-    let bestLeft = 0;
-    let bestRight = 0;
-    const lengths = new Array(right.length + 1).fill(0);
-    for (let i = 1; i <= left.length; i += 1) {
-      let previous = 0;
-      for (let j = 1; j <= right.length; j += 1) {
-        const current = lengths[j];
-        lengths[j] = left[i - 1] === right[j - 1] ? previous + 1 : 0;
-        if (lengths[j] > best) {
-          best = lengths[j];
-          bestLeft = i - best;
-          bestRight = j - best;
-        }
-        previous = current;
-      }
-    }
-    if (!best) return 0;
-    return best
-      + matches(left.slice(0, bestLeft), right.slice(0, bestRight))
-      + matches(left.slice(bestLeft + best), right.slice(bestRight + best));
-  };
-  return (2 * matches(a, b)) / (a.length + b.length);
-};
-
-// The same event posted again (often by different people): same date and a near-identical title.
-const sameEvent = (a: Listing, b: Listing) => {
-  const dateA = a.classifiedAttributes?.afisha_event_date;
-  if (!dateA || dateA !== b.classifiedAttributes?.afisha_event_date) return false;
-  const titleA = norm(a.title);
-  const titleB = norm(b.title);
-  return titleA === titleB || similarity(titleA, titleB) >= 0.8;
-};
-
-export const mergeReposts = (listings: Listing[]) => {
-  const kept: Listing[] = [];
-  for (const listing of [...listings].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) { // keep the newest
-    const author = listing.contacts.authorId;
-    const text = norm(listing.description);
-    const twin = kept.find(other => other.category === listing.category && (
-      (listing.category === 'afisha' && sameEvent(other, listing))
-      // one author advertising the same service again with a reworded text
-      || (listing.category === 'services' && author && other.contacts.authorId === author
-        && other.serviceSubcategory === listing.serviceSubcategory)
-      || ((author && other.contacts.authorId === author) || norm(other.description) === text)
-        && similarity(norm(other.description), text) >= 0.85
-    ));
-    if (twin) {
-      twin.repostUrls = [...(twin.repostUrls || []), listing.sourceUrl];
-      if (!twin.photoIds.length && !twin.photoUrls?.length && (listing.photoIds.length || listing.photoUrls?.length)) {
-        twin.photoIds = listing.photoIds;
-        twin.photoChannel = listing.photoChannel;
-        twin.photoUrls = listing.photoUrls;
-      }
-    } else {
-      kept.push(listing);
-    }
-  }
-  return kept;
-};
+// ---------- reposts and duplicates: see duplicates.ts ----------
+export { isDuplicateListing, mergeReposts } from './duplicates';

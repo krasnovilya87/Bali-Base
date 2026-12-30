@@ -159,6 +159,45 @@ const getVehicleColorSwatch = (color: string) => ({
   exclusive: '#A855F7'
 }[color] || '#E5E7EB');
 
+// Stored priceMax that means "no upper limit" (useListingSearch reads it the same way).
+const PRICE_UNLIMITED_MAX = 30000000;
+const PRICE_SNAP_STEPS = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000, 2000000, 5000000];
+
+// Prices far above the rest (a phone number read as a price, a sale price among rents) would squeeze
+// every other listing into the first bar. Above Q3 + 1.5 IQR on a log scale a price counts as an outlier:
+// it stays in the last bar and in "no upper limit", but does not set the slider's right end.
+const getPriceOutlierCeiling = (prices: number[]) => {
+  const logs = prices.filter(price => price > 0).map(price => Math.log10(price)).sort((a, b) => a - b);
+  if (logs.length === 0) return Infinity;
+  // Too few prices for quartiles: anything over 1000 times the cheapest one is treated as an outlier.
+  if (logs.length < 4) return 10 ** (logs[0] + 3);
+  const quantile = (q: number) => {
+    const position = (logs.length - 1) * q;
+    const lower = Math.floor(position);
+    const upper = Math.ceil(position);
+    return logs[lower] + (logs[upper] - logs[lower]) * (position - lower);
+  };
+  const q1 = quantile(0.25);
+  const q3 = quantile(0.75);
+  const spread = Math.max(q3 - q1, Math.log10(2));
+  return 10 ** (q3 + 1.5 * spread);
+};
+
+// Fit the price slider to the prices of the listings that are left after the other filters.
+const getPriceSliderBounds = (allPrices: number[], fallbackMaxBound: number) => {
+  if (allPrices.length === 0) return { minBound: 0, maxBound: fallbackMaxBound, step: 100000, hasPricesAbove: false };
+  const outlierCeiling = getPriceOutlierCeiling(allPrices);
+  const prices = allPrices.filter(price => price <= outlierCeiling);
+  const lowestPrice = prices.reduce((lowest, price) => Math.min(lowest, price), Infinity);
+  const highestPrice = prices.reduce((highest, price) => Math.max(highest, price), 0);
+  const span = Math.max(highestPrice - lowestPrice, 1);
+  const step = [...PRICE_SNAP_STEPS].reverse().find(candidate => span / candidate >= 40) ?? PRICE_SNAP_STEPS[0];
+  const minBound = Math.floor(lowestPrice / step) * step;
+  const roundedMaxBound = Math.ceil(highestPrice / step) * step;
+  const maxBound = roundedMaxBound - minBound < step ? minBound + step : roundedMaxBound;
+  return { minBound, maxBound, step, hasPricesAbove: allPrices.some(price => price > maxBound) };
+};
+
 const categoryIconFile = (icon: string) => Array.from(icon)
   .map(character => character.codePointAt(0)?.toString(16))
   .filter(codePoint => codePoint && codePoint !== 'fe0f')
@@ -179,6 +218,8 @@ interface HousingFiltersProps {
   currencyRate: number;
   checkInDate?: string;
   checkOutDate?: string;
+  /** Listings left after the search, dates and map area; the price slider is fitted to them. */
+  scopeListings?: Listing[];
 }
 
 export default function HousingFilters({
@@ -195,7 +236,8 @@ export default function HousingFilters({
   currencySymbol,
   currencyRate,
   checkInDate,
-  checkOutDate
+  checkOutDate,
+  scopeListings
 }: HousingFiltersProps) {
   const { tr } = useI18n();
   const { favoriteIds } = useFavoriteListings();
@@ -204,7 +246,6 @@ export default function HousingFilters({
     ? Object.values(ADS_L3_SUBCATEGORIES).find(options => options.some(option => option.id === subCategory)) || []
     : [];
   const selectedDayCount = getSelectedDayCount(checkInDate, checkOutDate);
-  const minBound = 0;
   const subCategoryOrder = ['entire_place', 'private_suite', 'private_room'];
   const activeSubCategories = Array.from(new Set(selectedSubCategories.length > 0 ? selectedSubCategories : category === 'life' && !subCategory ? [] : [subCategory]))
     .sort((a, b) => {
@@ -234,10 +275,11 @@ export default function HousingFilters({
   const relevantListings = listings.filter(
     item => item.category === category && (activeSubCategories.length === 0 || activeSubCategories.includes(category === 'life' ? normalizeLifeSubCategory(item.subCategory) : item.subCategory))
   );
+  const priceScopeBaseListings = (scopeListings ?? listings).filter(
+    item => item.category === category && (activeSubCategories.length === 0 || activeSubCategories.includes(category === 'life' ? normalizeLifeSubCategory(item.subCategory) : item.subCategory))
+  );
   const maxRelevantPrice = Math.max(...relevantListings.map(getItemFilterPrice), 0);
-  const maxBound = Math.max(30000000, selectedDayCount * 1000000, Math.ceil(maxRelevantPrice / 1000000) * 1000000);
-  const priceMinGap = 100000;
-  const priceSnapStep = 100000;
+  const fallbackMaxBound = Math.max(PRICE_UNLIMITED_MAX, selectedDayCount * 1000000, Math.ceil(maxRelevantPrice / 1000000) * 1000000);
   const pricePeriodLabel = selectedDayCount === 1
     ? tr('filters.forOneDay')
     : tr('filters.forSelectedDays', { count: selectedDayCount });
@@ -301,11 +343,33 @@ export default function HousingFilters({
   // Align filters within bounds or fallback to default
   const [localFilters, setLocalFilters] = useState<FilterState>({
     ...normalizedFilters,
-    priceMin: normalizedFilters.priceMin < minBound ? minBound : normalizedFilters.priceMin,
-      priceMax: normalizedFilters.priceMax > maxBound || normalizedFilters.priceMax === 30000000 ? maxBound : normalizedFilters.priceMax,
+    priceMin: Math.max(0, normalizedFilters.priceMin),
+    priceMax: normalizedFilters.priceMax,
     distanceToSeaMin: normalizedFilters.distanceToSeaMin !== undefined ? normalizedFilters.distanceToSeaMin : 0,
     areaMin: normalizedFilters.areaMin !== undefined ? normalizedFilters.areaMin : 5
   });
+
+  // The price slider spans only the listings that pass every other filter (the price filter itself is left out).
+  const priceScopeListings = priceScopeBaseListings.filter(item => listingMatchesPanelFilters(item));
+  const priceScopePrices = priceScopeListings
+    .map(getItemFilterPrice)
+    .filter(price => Number.isFinite(price) && price >= 0);
+  const { minBound, maxBound, step: priceSnapStep, hasPricesAbove } = getPriceSliderBounds(priceScopePrices, fallbackMaxBound);
+  const priceMinGap = priceSnapStep;
+  // A handle at the slider's edge means "no limit". A chosen value outside the new bounds sits at the edge;
+  // a chosen range that no remaining listing falls into is shown, counted and applied as the full range.
+  const hasPriceMinLimit = localFilters.priceMin > minBound;
+  const hasPriceMaxLimit = localFilters.priceMax !== PRICE_UNLIMITED_MAX && localFilters.priceMax < maxBound;
+  const priceSelectionMissesScope = (hasPriceMinLimit && localFilters.priceMin > maxBound)
+    || (hasPriceMaxLimit && localFilters.priceMax < minBound);
+  const selectedPriceMin = hasPriceMinLimit && !priceSelectionMissesScope ? localFilters.priceMin : minBound;
+  const selectedPriceMax = hasPriceMaxLimit && !priceSelectionMissesScope ? localFilters.priceMax : maxBound;
+  const toStoredPriceMin = (value: number) => (value <= minBound ? 0 : value);
+  const toStoredPriceMax = (value: number) => {
+    if (value >= maxBound) return PRICE_UNLIMITED_MAX;
+    // Keep a real 30M limit from being read as "no limit".
+    return value === PRICE_UNLIMITED_MAX ? value + 1 : value;
+  };
 
   const [activeDrag, setActiveDrag] = useState<'min' | 'max' | null>(null);
   const [showRiceFieldsNotice, setShowRiceFieldsNotice] = useState(false);
@@ -419,14 +483,20 @@ export default function HousingFilters({
   };
 
   const handleApply = () => {
-    onApplyFilters(localFilters);
+    onApplyFilters(hasPriceFilter
+      ? {
+        ...localFilters,
+        priceMin: toStoredPriceMin(selectedPriceMin),
+        priceMax: toStoredPriceMax(selectedPriceMax)
+      }
+      : localFilters);
     onClose();
   };
 
   const handleReset = () => {
     const defaultFilters: FilterState = {
-      priceMin: minBound,
-      priceMax: maxBound,
+      priceMin: 0,
+      priceMax: PRICE_UNLIMITED_MAX,
       distanceToSeaMin: 0,
       distanceToSeaMax: 40,
       interiorStyle: [],
@@ -529,9 +599,11 @@ export default function HousingFilters({
   const histogramBins = Array.from({ length: numBins }, (_, i) => {
     const startPrice = minBound + i * binWidth;
     const endPrice = startPrice + binWidth;
-    const count = relevantListings.filter(item => {
+    const isLastBin = i === numBins - 1;
+    const count = priceScopeListings.filter(item => {
       const price = getItemFilterPrice(item);
-      return price >= startPrice && price < endPrice;
+      // The last bar also holds the outliers above the slider's right end.
+      return price >= startPrice && (price < endPrice || isLastBin);
     }).length;
 
     return {
@@ -554,20 +626,22 @@ export default function HousingFilters({
       const rawPrice = minBound + fraction * (maxBound - minBound);
 
       if (activeDrag === 'min') {
-        const nextMin = Math.min(rawPrice, localFilters.priceMax - priceMinGap);
+        const nextMin = Math.min(rawPrice, selectedPriceMax - priceMinGap);
         const constrainedMin = Math.max(minBound, nextMin);
         latestPriceDragValue.current = constrainedMin;
         setLocalFilters(prev => ({
           ...prev,
-          priceMin: constrainedMin
+          priceMin: toStoredPriceMin(constrainedMin),
+          priceMax: toStoredPriceMax(selectedPriceMax)
         }));
       } else if (activeDrag === 'max') {
-        const nextMax = Math.max(rawPrice, localFilters.priceMin + priceMinGap);
+        const nextMax = Math.max(rawPrice, selectedPriceMin + priceMinGap);
         const constrainedMax = Math.min(maxBound, nextMax);
         latestPriceDragValue.current = constrainedMax;
         setLocalFilters(prev => ({
           ...prev,
-          priceMax: constrainedMax
+          priceMin: toStoredPriceMin(selectedPriceMin),
+          priceMax: toStoredPriceMax(constrainedMax)
         }));
       }
     };
@@ -584,8 +658,8 @@ export default function HousingFilters({
       setLocalFilters(prev => ({
         ...prev,
         ...(activeDrag === 'min'
-          ? { priceMin: Math.min(snappedValue, prev.priceMax - priceMinGap) }
-          : { priceMax: Math.max(snappedValue, prev.priceMin + priceMinGap) })
+          ? { priceMin: toStoredPriceMin(Math.max(minBound, Math.min(snappedValue, selectedPriceMax - priceMinGap))) }
+          : { priceMax: toStoredPriceMax(Math.min(maxBound, Math.max(snappedValue, selectedPriceMin + priceMinGap))) })
       }));
       setActiveDrag(null);
     };
@@ -597,7 +671,7 @@ export default function HousingFilters({
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [activeDrag, localFilters.priceMin, localFilters.priceMax, maxBound, minBound, priceMinGap, priceSnapStep]);
+  }, [activeDrag, selectedPriceMin, selectedPriceMax, maxBound, minBound, priceMinGap, priceSnapStep]);
 
   const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!trackRef.current) return;
@@ -605,52 +679,57 @@ export default function HousingFilters({
     const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const rawPrice = minBound + fraction * (maxBound - minBound);
     
-    const distMin = Math.abs(rawPrice - localFilters.priceMin);
-    const distMax = Math.abs(rawPrice - localFilters.priceMax);
+    const distMin = Math.abs(rawPrice - selectedPriceMin);
+    const distMax = Math.abs(rawPrice - selectedPriceMax);
     
     if (distMin < distMax) {
-      const nextMin = Math.max(minBound, Math.min(rawPrice, localFilters.priceMax - priceMinGap));
-      priceDragStartValue.current = localFilters.priceMin;
+      const nextMin = Math.max(minBound, Math.min(rawPrice, selectedPriceMax - priceMinGap));
+      priceDragStartValue.current = selectedPriceMin;
       latestPriceDragValue.current = nextMin;
       setLocalFilters(prev => ({
         ...prev,
-        priceMin: nextMin
+        priceMin: toStoredPriceMin(nextMin),
+        priceMax: toStoredPriceMax(selectedPriceMax)
       }));
       setActiveDrag('min');
     } else {
-      const nextMax = Math.min(maxBound, Math.max(rawPrice, localFilters.priceMin + priceMinGap));
-      priceDragStartValue.current = localFilters.priceMax;
+      const nextMax = Math.min(maxBound, Math.max(rawPrice, selectedPriceMin + priceMinGap));
+      priceDragStartValue.current = selectedPriceMax;
       latestPriceDragValue.current = nextMax;
       setLocalFilters(prev => ({
         ...prev,
-        priceMax: nextMax
+        priceMin: toStoredPriceMin(selectedPriceMin),
+        priceMax: toStoredPriceMax(nextMax)
       }));
       setActiveDrag('max');
     }
   };
 
   // Convert and format IDR to friendly display based on currency settings
-  const formatPriceWithMillionLabel = (idrValue: number) => {
+  // orMore adds "+" for the slider's right end when some listings cost more than it.
+  const formatPriceWithMillionLabel = (idrValue: number, orMore = false) => {
     const converted = Math.round(idrValue * currencyRate);
+    const plus = orMore ? '+' : '';
     if (currencyRate === 1) {
       const million = idrValue / 1000000;
-      return `${million.toFixed(1).replace('.0', '')} ${tr('filters.millionRp')}`;
+      const decimals = million < 0.1 ? 3 : million < 1 ? 2 : 1;
+      return `${parseFloat(million.toFixed(decimals))}${plus} ${tr('filters.millionRp')}`;
     } else {
-      return `${converted.toLocaleString()} ${currencySymbol}`;
+      return `${converted.toLocaleString()}${plus} ${currencySymbol}`;
     }
   };
+  const isPriceMaxAtEdge = selectedPriceMax >= maxBound;
 
   // 4. Calculate real-time matching listings count
-  const getMatchingListingsCount = () => {
-    return listings.filter(item => {
-      if (item.category !== category) return false;
-      if (activeSubCategories.length > 0 && !activeSubCategories.includes(category === 'life' ? normalizeLifeSubCategory(item.subCategory) : item.subCategory)) return false;
+  const hasPriceFilter = category !== 'life' || subCategory === 'life_jobs';
+  const matchingCount = priceScopeListings.filter(item => {
+    if (!hasPriceFilter) return true;
+    const price = getItemFilterPrice(item);
+    return price >= selectedPriceMin && (isPriceMaxAtEdge || price <= selectedPriceMax);
+  }).length;
 
-      if (category !== 'life' || subCategory === 'life_jobs') {
-        const price = getItemFilterPrice(item);
-        if (price < localFilters.priceMin || price > localFilters.priceMax) return false;
-      }
-
+  // Every panel filter except price. A function declaration, so the price slider above can use it.
+  function listingMatchesPanelFilters(item: Listing) {
       if (category === 'transport' && ['scooters', 'motorcycles', 'cars'].includes(item.subCategory)) {
         const listingVehicleModel = getListingVehicleModel(item) || '';
         const matchesSelectedVehicleModel = localFilters.vehicleModel.includes(listingVehicleModel)
@@ -865,14 +944,11 @@ export default function HousingFilters({
       if (isHousingCategory && localFilters.viewType.length > 0 && item.viewType && !localFilters.viewType.includes(item.viewType)) return false;
 
       return true;
-    }).length;
-  };
-
-  const matchingCount = getMatchingListingsCount();
+  }
 
   // Handle percentages for style layouts
-  const minPct = ((localFilters.priceMin - minBound) / (maxBound - minBound)) * 100;
-  const maxPct = ((localFilters.priceMax - minBound) / (maxBound - minBound)) * 100;
+  const minPct = ((selectedPriceMin - minBound) / (maxBound - minBound)) * 100;
+  const maxPct = ((selectedPriceMax - minBound) / (maxBound - minBound)) * 100;
   const headerTitle = isHousingCategory
     ? subCategory === 'entire_place'
       ? tr('filters.subEntirePlace')
@@ -1087,7 +1163,7 @@ export default function HousingFilters({
                 </div>
                 <div>
                   <span className="pl inline-flex text-xs font-semibold text-[#FF7A50] bg-[#FF7A50]/10 px-2.5 py-1 rounded-lg">
-                    {formatPriceWithMillionLabel(localFilters.priceMin)} - {formatPriceWithMillionLabel(localFilters.priceMax)} {pricePeriodLabel}
+                    {formatPriceWithMillionLabel(selectedPriceMin)} - {formatPriceWithMillionLabel(selectedPriceMax, isPriceMaxAtEdge && hasPricesAbove)} {pricePeriodLabel}
                   </span>
                 </div>
               </div>
@@ -1096,14 +1172,14 @@ export default function HousingFilters({
               <div className="relative pt-6">
                 <div className="flex items-end justify-between h-20 w-full px-2 gap-[3px]">
                   {histogramBins.map((bin, idx) => {
-                    const isSelected = bin.endPrice >= localFilters.priceMin && bin.startPrice <= localFilters.priceMax;
+                    const isSelected = bin.endPrice >= selectedPriceMin && bin.startPrice <= selectedPriceMax;
                     const heightPercent = maxBinCount > 0 ? (bin.count / maxBinCount) * 100 : 0;
                     
                     return (
                       <div 
                         key={idx} 
                         className="flex-1 flex flex-col justify-end h-full group"
-                        title={tr('filters.offersInRange', { count: bin.count, start: formatPriceWithMillionLabel(bin.startPrice), end: formatPriceWithMillionLabel(bin.endPrice) })}
+                        title={tr('filters.offersInRange', { count: bin.count, start: formatPriceWithMillionLabel(bin.startPrice), end: formatPriceWithMillionLabel(bin.endPrice, idx === histogramBins.length - 1 && hasPricesAbove) })}
                       >
                         <div 
                           className={`w-full rounded-t-[3px] transition-all duration-300 ${
@@ -1136,8 +1212,8 @@ export default function HousingFilters({
                   <div
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      priceDragStartValue.current = localFilters.priceMin;
-                      latestPriceDragValue.current = localFilters.priceMin;
+                      priceDragStartValue.current = selectedPriceMin;
+                      latestPriceDragValue.current = selectedPriceMin;
                       setActiveDrag('min');
                     }}
                     className="absolute top-1/2 w-[18px] h-[18px] bg-[#FF7A50] rounded-full shadow-[0_2px_6px_rgba(255,122,80,0.4)] hover:scale-115 transition-transform z-20 -ml-[9px] cursor-pointer"
@@ -1152,8 +1228,8 @@ export default function HousingFilters({
                   <div
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      priceDragStartValue.current = localFilters.priceMax;
-                      latestPriceDragValue.current = localFilters.priceMax;
+                      priceDragStartValue.current = selectedPriceMax;
+                      latestPriceDragValue.current = selectedPriceMax;
                       setActiveDrag('max');
                     }}
                     className="absolute top-1/2 w-[18px] h-[18px] bg-[#FF7A50] rounded-full shadow-[0_2px_6px_rgba(255,122,80,0.4)] hover:scale-115 transition-transform z-20 -ml-[9px] cursor-pointer"
@@ -1166,9 +1242,9 @@ export default function HousingFilters({
                 </div>
 
                 {renderSliderScaleLabels([
-                  <>1 {tr('filters.millionRp')}</>,
-                  <>15 {tr('filters.millionRp')}</>,
-                  <>30 {tr('filters.millionRp')}+</>
+                  formatPriceWithMillionLabel(minBound),
+                  formatPriceWithMillionLabel(Math.round((minBound + maxBound) / 2)),
+                  formatPriceWithMillionLabel(maxBound, hasPricesAbove)
                 ])}
               </div>
             </div>
