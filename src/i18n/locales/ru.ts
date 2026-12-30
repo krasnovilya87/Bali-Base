@@ -1254,6 +1254,7 @@ const ru: TranslationDictionary = {
   "admin.title.settings": "Системные настройки интеграций",
   "admin.clearCache": "Сбросить кеш",
   "admin.clearCacheTitle": "Очистить и восстановить кеш",
+  "admin.cacheCleared": "Кеш очищен. Перезагрузка...",
   "admin.closePanel": "Закрыть панель",
   "admin.serverStatus": "Статус сервера:",
   "admin.database": "База данных:",

@@ -834,6 +834,7 @@ const en: TranslationDictionary = {
   "admin.title.settings": "System integration settings",
   "admin.clearCache": "Reset cache",
   "admin.clearCacheTitle": "Clear and restore cache",
+  "admin.cacheCleared": "Cache cleared. Reloading...",
   "admin.closePanel": "Close panel",
   "admin.admin": "Administrator",
   "admin.controlPanel": "Control panel",

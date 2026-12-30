@@ -5,6 +5,7 @@ import AdminHeader from './admin-dashboard/AdminHeader';
 import AddUserModal from './admin-dashboard/AddUserModal';
 import AdminUserInfoModal from './admin-dashboard/AdminUserInfoModal';
 import RejectListingModal from './admin-dashboard/RejectListingModal';
+import { useI18n } from '../i18nContext';
 import { useAdminDashboardController } from './admin-dashboard/useAdminDashboardController';
 import {
   DashboardTab,
@@ -31,6 +32,7 @@ export default function AdminDashboard({
   menuOverrides = { l1: {}, l2: {} },
   onUpdateMenuOverrides,
 }: AdminDashboardProps) {
+  const { tr } = useI18n();
   const {
     activeTab,
     setActiveTab,
@@ -96,7 +98,7 @@ export default function AdminDashboard({
             onClearCache={() => {
               localStorage.removeItem('bali_base_admin_users');
               localStorage.removeItem('bali_base_admin_tickets');
-              showToast('��� �������������� ������');
+              tabProps.showToast(tr('admin.cacheCleared'));
               setTimeout(() => window.location.reload(), 1500);
             }}
           />

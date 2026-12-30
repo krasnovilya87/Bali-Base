@@ -1117,6 +1117,7 @@ const fr: TranslationDictionary = {
   "admin.title.settings": "Parametres d integration systeme",
   "admin.clearCache": "Reinitialiser le cache",
   "admin.clearCacheTitle": "Vider et restaurer le cache",
+  "admin.cacheCleared": "Cache vide. Rechargement...",
   "admin.closePanel": "Fermer le panneau",
   "admin.users.role.admin": "Admin",
   "admin.users.role.moderator": "Moderateur",

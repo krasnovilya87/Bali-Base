@@ -362,16 +362,34 @@ function normalizeModeratedListing(listing: any) {
   };
 }
 
+// Housing and transport: only the fields the screens read without a check. No price default here,
+// because the housing normalizer falls back from an absent price to other fields.
+function fillRequiredListingFields(listing: any) {
+  return {
+    ...listing,
+    subCategory: listing.subCategory ?? '',
+    district: listing.district ?? '',
+    ownerId: listing.ownerId ?? '',
+    ownerName: listing.ownerName ?? '',
+    rating: listing.rating ?? 0,
+    reviewsCount: listing.reviewsCount ?? 0,
+    images: Array.isArray(listing.images) ? listing.images : [],
+    description: listing.description ?? '',
+    title: listing.title ?? ''
+  };
+}
+
 export async function syncWithFirebase(user?: FirebaseSyncUser): Promise<{ listings: any[], bookings: any[] }> {
   const firebaseListingsByCollection = await Promise.all(
     LISTING_COLLECTIONS.map(async collectionPath => {
       try {
-        const listings = await getListingsForUser(collectionPath, user);
+        // A document without a category is a leftover of a partial write, not a listing.
+        const listings = (await getListingsForUser(collectionPath, user)).filter(listing => listing.category);
         return {
           collectionPath,
           listings: MODERATED_COLLECTIONS.includes(collectionPath)
             ? listings.map(listing => normalizeModeratedListing(listing))
-            : listings
+            : listings.map(listing => fillRequiredListingFields(listing))
         };
       } catch (error) {
         console.warn(`Failed to fetch ${collectionPath}; continuing with other listing collections`, error);

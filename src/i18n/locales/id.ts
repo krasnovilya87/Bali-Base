@@ -1116,6 +1116,7 @@ const id: TranslationDictionary = {
   "admin.title.settings": "Pengaturan integrasi sistem",
   "admin.clearCache": "Reset cache",
   "admin.clearCacheTitle": "Bersihkan dan pulihkan cache",
+  "admin.cacheCleared": "Cache dibersihkan. Memuat ulang...",
   "admin.closePanel": "Tutup panel",
   "admin.users.role.admin": "Admin",
   "admin.users.role.moderator": "Moderator",

@@ -174,8 +174,9 @@ const uploadListings = async (
       if (!uploaded[listing.id]) {
         // The same post was published again: keep one listing and lift it as fresh.
         if (!DRY_RUN) {
+          // update() fails on a deleted listing; set() with merge would recreate it as an empty document.
           await adminDb.collection(keeper.collection).doc(keeper.docId)
-            .set({ pushedAt: listing.createdAt }, { merge: true })
+            .update({ pushedAt: listing.createdAt })
             .catch(error => log(`repost update failed for ${keeper.docId}: ${error.message}`));
         }
         summary.reposts += 1;
