@@ -86,7 +86,8 @@ const sameTopic = (a: Listing, b: Listing) => a.category === b.category
 
 const OBJECT_SECTIONS = new Set(['housing', 'transport', 'investments']);
 const TITLE_OVERLAP = 0.5;
-const titleNumbers = (listing: Listing) => new Set(norm(listing.title || '').split(' ').filter(word => /\d/.test(word)));
+// Runs of digits in a title: "2BR" and "2 спальни" both give 2, "ZX25R" gives 25.
+const titleNumbers = (listing: Listing) => new Set(norm(listing.title || '').match(/\d+/g) || []);
 
 // Signs of two different offers from one seller (an agency posting different villas from one template):
 // prices more than 10% apart, another district, another model.
