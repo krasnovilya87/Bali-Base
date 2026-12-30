@@ -1546,7 +1546,7 @@ export default function App() {
     setIsMapSelectionActive(true);
   };
 
-  const { sortedListings, suggestions } = useListingSearch({
+  const { sortedListings, suggestions, priceScopeListings } = useListingSearch({
     listings,
     bookings,
     currentL1,
@@ -1572,6 +1572,9 @@ export default function App() {
       .filter(listing => aiVectorOrder.has(listing.id))
       .sort((a, b) => (aiVectorOrder.get(a.id) ?? 0) - (aiVectorOrder.get(b.id) ?? 0));
   }, [aiVectorOrder, sortedListings]);
+  const visiblePriceScopeListings = useMemo(() => (
+    aiVectorOrder ? priceScopeListings.filter(listing => aiVectorOrder.has(listing.id)) : priceScopeListings
+  ), [aiVectorOrder, priceScopeListings]);
   const aiTopLevelCategoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     listings.forEach(listing => {
@@ -2868,6 +2871,7 @@ export default function App() {
           customRadius={customRadius}
           editingListing={editingListing}
           filters={activeFilters}
+          priceScopeListings={visiblePriceScopeListings}
           handleAddBooking={handleAddBooking}
           handleDeleteListing={handleDeleteListing}
           handlePublishListing={handlePublishListing}

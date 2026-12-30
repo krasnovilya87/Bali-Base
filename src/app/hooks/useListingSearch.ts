@@ -135,12 +135,13 @@ export const useListingSearch = ({
     subCategories: currentL2
   }), [currentL1, currentL2, searchTerm]);
 
-  const filteredListings = useMemo(() => listings.filter(item => {
+  // Listings that pass everything set outside the filters panel (category, dates, map area, search).
+  // The filters panel uses them to fit the price slider to what can actually be shown.
+  const priceScopeListings = useMemo(() => listings.filter(item => {
     if (item.status !== 'active') return false;
     if (item.category !== currentL1) return false;
     if (isListingUnavailableForDates(item, bookings, checkInDate, checkOutDate)) return false;
     if (currentL2.length > 0 && !currentL2.includes(currentL1 === 'life' ? normalizeLifeSubCategory(item.subCategory) : item.subCategory)) return false;
-    if (filters.favoritesOnly && !favoriteIds.has(item.id)) return false;
 
     if (currentL1 !== 'transport') {
       if (customPolygon && customPolygon.length >= 3) {
@@ -169,6 +170,26 @@ export const useListingSearch = ({
         getListingVehicleModel(item) === normalizedSearch.modelValue;
       if (!inTitle && !inDesc && !inDistrict && !inVehicleModel) return false;
     }
+
+    return true;
+  }), [
+    currentL1,
+    currentL2,
+    bookings,
+    customPoint,
+    customPolygon,
+    customRadius,
+    districtSearch,
+    expiryRefresh,
+    listings,
+    normalizedSearch,
+    searchTerm,
+    checkInDate,
+    checkOutDate
+  ]);
+
+  const filteredListings = useMemo(() => priceScopeListings.filter(item => {
+    if (filters.favoritesOnly && !favoriteIds.has(item.id)) return false;
 
     if (currentL1 !== 'life' || currentL2[0] === 'life_jobs') {
       const comparablePrice = getComparablePrice(item, selectedDayCount);
@@ -328,21 +349,13 @@ export const useListingSearch = ({
   }), [
     currentL1,
     currentL2,
-    bookings,
     customPoint,
-    customPolygon,
-    customRadius,
-    districtSearch,
     effectivePriceMax,
     expiryRefresh,
     favoriteIds,
     filters,
-    listings,
-    normalizedSearch,
-    searchTerm,
-    selectedDayCount,
-    checkInDate,
-    checkOutDate
+    priceScopeListings,
+    selectedDayCount
   ]);
 
   const sortedListings = useMemo(() => [...filteredListings].sort((a, b) => {
@@ -426,6 +439,7 @@ export const useListingSearch = ({
 
   return {
     filteredListings,
+    priceScopeListings,
     sortedListings,
     suggestions
   };
