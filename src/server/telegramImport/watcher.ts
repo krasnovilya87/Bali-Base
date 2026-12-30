@@ -3,11 +3,13 @@
 // It marks the computer online in telegram_import/agent, starts the import as soon as Update is pressed on the
 // site (from any device), and runs the sources whose turn has come: at start (missed while the computer was off)
 // and then periodically. Each import runs in a child process (job.ts), one at a time.
+// It also publishes the active listings as a few packed documents for the visitors (listingSnapshot.ts).
 import '../env';
 import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { adminDb } from '../firebaseAdmin';
+import { startListingSnapshot } from './listingSnapshot';
 import { isDue } from './schedule';
 import { getChannelEntries, getChannelStates, isRequested, type ImportRun } from './store';
 import { isRunAlive } from '../../utils/parserSources';
@@ -62,6 +64,7 @@ log('started');
 void markOnline();
 setInterval(() => void markOnline(), ONLINE_MS);
 setInterval(() => void checkWork('scheduled check'), DUE_CHECK_MS);
+startListingSnapshot(log);
 
 // The Update button writes requestedAt into the run doc; the listener reacts within seconds. After a lost
 // connection (sleep, network change) the listener is opened again; the minute check below covers the gap.

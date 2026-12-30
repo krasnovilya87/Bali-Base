@@ -170,8 +170,10 @@ const uploadListings = async (
     failed: 0
   };
   const remember = async (ids: string[], entry: UploadedEntry) => {
-    ids.forEach(id => { uploaded[id] = entry; });
-    if (!DRY_RUN) await saveUploaded(Object.fromEntries(ids.map(id => [listingKey(id), entry])));
+    // Most posts are already marked by earlier runs: only a new or changed mark is written.
+    const changed = ids.filter(id => uploaded[id]?.docId !== entry.docId || uploaded[id]?.collection !== entry.collection);
+    changed.forEach(id => { uploaded[id] = entry; });
+    if (!DRY_RUN && changed.length) await saveUploaded(Object.fromEntries(changed.map(id => [listingKey(id), entry])));
   };
 
   for (const [index, listing] of listings.entries()) {
@@ -278,7 +280,12 @@ const uploadListings = async (
   return summary;
 };
 
+// Asked before every listing and AI batch, so Firestore is read at most once in STOP_CHECK_MS.
+const STOP_CHECK_MS = 5000;
+let stopCheckedAt = 0;
 const checkStop: StopCheck = async () => {
+  if (Date.now() - stopCheckedAt < STOP_CHECK_MS) return;
+  stopCheckedAt = Date.now();
   if (await isStopRequested()) throw new ImportStopped(STOPPED_BY_ADMIN);
 };
 
@@ -355,7 +362,7 @@ export const runImport = async ({ onlyDue = false }: { onlyDue?: boolean } = {})
     }
 
     await setStep('extract');
-    const stored = (await loadPosts()).filter(item => enabledNames.has(item.post.channel));
+    const stored = await loadPosts([...enabledNames]);
     const contactsByKey = new Map(stored.map(item => [item.post.key, extractContacts(item.post)]));
     const pass1: Record<string, Pass1> = {};
     const pass2: Record<string, Pass2> = {};

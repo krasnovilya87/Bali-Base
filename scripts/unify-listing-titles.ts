@@ -14,7 +14,7 @@ import { adminDb } from '../src/server/firebaseAdmin';
 import { AiQuotaExhausted, askModel } from '../src/server/telegramImport/ai';
 import type { Listing, Pass2 } from '../src/server/telegramImport/extract';
 import { getSiteSchema } from '../src/server/telegramImport/schema';
-import { loadPosts, type StoredPost } from '../src/server/telegramImport/store';
+import type { StoredPost } from '../src/server/telegramImport/store';
 import { ITEM_TITLE_KEYS, TITLE_RULES, needsTitleAnswer, unifiedTitle } from '../src/server/telegramImport/titles';
 
 const COLLECTIONS = ['market', 'services', 'housing_for_rent_listing', 'transport_for_rent'];
@@ -23,6 +23,7 @@ const PLAN_FILE = 'logs/unify-titles-plan.json';
 const ANSWERS_FILE = 'logs/unify-titles-answers.json';
 const AI_BATCH = 12;
 const WRITE_BATCH = 400;
+const READ_BATCH = 300;
 const TITLE_KEYS = ['itemType', 'itemSize', 'itemProcessor', 'modelYear', 'cardTitle'];
 
 type Change = { path: string; from: string; to: string };
@@ -92,25 +93,44 @@ const askTitles = async (items: Item[], answers: Answers) => {
   }
 };
 
+// The stored posts of these listings only: the whole buffer is several times larger and every read counts
+// towards the daily Firestore quota.
+const loadStoredPosts = async (keys: string[]) => {
+  const posts = new Map<string, StoredPost>();
+  for (let start = 0; start < keys.length; start += READ_BATCH) {
+    const references = keys.slice(start, start + READ_BATCH).map(key => adminDb.collection('telegram_posts').doc(key));
+    (await adminDb.getAll(...references)).forEach(doc => {
+      const stored = doc.data() as StoredPost | undefined;
+      if (stored?.post?.key) posts.set(doc.id, stored);
+    });
+  }
+  return posts;
+};
+const postKey = (listingId: string) => listingId.replace(/^(tg|site)-/, '');
+
 const makePlan = async (useAi: boolean) => {
-  const posts = new Map((await loadPosts()).map(item => [item.post.key, item]));
   const answers = readJson<Answers>(ANSWERS_FILE, {});
   const items: Item[] = [];
   let edited = 0;
+  const found: Array<{ id: string; path: string; listing: Listing }> = [];
   for (const collection of COLLECTIONS) {
     const snapshot = await adminDb.collection(collection).where('importSource', 'in', ['telegram', 'site']).get();
     for (const doc of snapshot.docs) {
       const listing = doc.data() as Listing;
       if (HIDDEN.has(listing.status) || !listing.category || !listing.title || listing.sourceTitle) continue;
-      const stored = posts.get(doc.id.replace(/^(tg|site)-/, ''));
-      const details = { ...(stored?.pass2 || {}), ...(answers[doc.ref.path] || {}) };
-      // A rented vehicle has been titled from its fields for a while: only another title is suspicious.
-      if (listing.category !== 'transport' && !isParserTitle(listing, stored)) {
-        edited += 1;
-        continue;
-      }
-      items.push({ path: doc.ref.path, listing, details });
+      found.push({ id: doc.id, path: doc.ref.path, listing });
     }
+  }
+  const posts = await loadStoredPosts(found.map(({ id }) => postKey(id)));
+  for (const { id, path, listing } of found) {
+    const stored = posts.get(postKey(id));
+    const details = { ...(stored?.pass2 || {}), ...(answers[path] || {}) };
+    // The title of a rented vehicle is built from its fields, so an edited one cannot be told from the saved answers.
+    if (listing.category !== 'transport' && !isParserTitle(listing, stored)) {
+      edited += 1;
+      continue;
+    }
+    items.push({ path, listing, details });
   }
 
   const waiting = items.filter(({ path, listing, details }) => !answers[path] && needsTitleAnswer(listing, details));

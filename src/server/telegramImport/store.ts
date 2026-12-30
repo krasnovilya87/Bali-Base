@@ -3,10 +3,15 @@
 //                           days = period of the first scan, everyDays = how often the scheduled run updates it
 //   telegram_import/state   { channels: { name: { lastId, posts } } }
 //   telegram_import/run     current or last run: { running, step, startedAt, finishedAt, ok, error, summary, log }
+//   telegram_import/post_cache  { user }  id of the local copy of telegram_posts used last (postCache.ts)
 //   telegram_posts/{channel}-{messageId}  { post, pass1, pass2, uploaded }
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { FieldValue } from 'firebase-admin/firestore';
+import firebaseConfig from '../../config/firebaseConfig';
 import { adminDb } from '../firebaseAdmin';
 import type { Pass1, Pass2, TelegramPost } from './extract';
+import { createPostCache } from './postCache';
 
 const IMPORT = adminDb.collection('telegram_import');
 const POSTS = adminDb.collection('telegram_posts');
@@ -87,24 +92,40 @@ export const getChannelStates = async (): Promise<Record<string, ChannelState>> 
 export const saveChannelState = (channel: string, state: ChannelState) =>
   IMPORT.doc('state').set({ channels: { [channel]: state } }, { merge: true });
 
-export const savePosts = (posts: TelegramPost[]) =>
-  writeInBatches(posts.map(post => [POSTS.doc(post.key), { post }]));
+const storedPosts = (snapshot: FirebaseFirestore.QuerySnapshot) =>
+  snapshot.docs.map(doc => doc.data() as StoredPost).filter(item => item.post?.key);
+
+// Kept outside the project folder: it is large, and the project folder may be synced to a cloud disk.
+const cache = createPostCache(path.join(homedir(), '.bali-base', `telegram-posts-${firebaseConfig.projectId}.jsonl`), {
+  loadAll: async () => storedPosts(await POSTS.get()),
+  loadChannel: async channel => storedPosts(await POSTS.where('post.channel', '==', channel).get()),
+  countChannel: async channel => (await POSTS.where('post.channel', '==', channel).count().get()).data().count,
+  lastUser: async () => String((await IMPORT.doc('post_cache').get()).get('user') || ''),
+  claim: id => IMPORT.doc('post_cache').set({ user: id })
+});
+
+// Writes parts of the stored posts to Firestore and to the local copy.
+const writePosts = async (entries: Array<[string, Partial<Record<'post' | 'pass1' | 'pass2' | 'uploaded', unknown>>]>) => {
+  await writeInBatches(entries.map(([key, data]) => [POSTS.doc(key), data]));
+  cache.write(entries.map(([key, data]) => ({ ...data, key }) as Parameters<typeof cache.write>[0][number]));
+};
+
+export const savePosts = (posts: TelegramPost[]) => writePosts(posts.map(post => [post.key, { post }]));
 
 // Keys of the posts already collected from one source (site sources read each page once).
 export const loadPostKeys = async (channel: string) =>
-  new Set((await POSTS.where('post.channel', '==', channel).select('post.key').get()).docs.map(doc => doc.id));
+  new Set((await cache.load([channel])).map(item => item.post.key));
 
-export const loadPosts = async (): Promise<StoredPost[]> =>
-  (await POSTS.get()).docs.map(doc => doc.data() as StoredPost).filter(item => item.post?.key);
+export const loadPosts = (channels: string[]): Promise<StoredPost[]> => cache.load(channels);
 
 export const savePass = (field: 'pass1' | 'pass2', values: Record<string, Pass1 | Pass2>) =>
-  writeInBatches(Object.entries(values).map(([key, value]) => [POSTS.doc(key), { [field]: value }]));
+  writePosts(Object.entries(values).map(([key, value]) => [key, { [field]: value }]));
 
 export const clearPass = (keys: string[]) =>
-  writeInBatches(keys.map(key => [POSTS.doc(key), { pass1: null, pass2: null }]));
+  writePosts(keys.map(key => [key, { pass1: null, pass2: null }]));
 
 export const saveUploaded = (entries: Record<string, UploadedEntry>) =>
-  writeInBatches(Object.entries(entries).map(([key, uploaded]) => [POSTS.doc(key), { uploaded }]));
+  writePosts(Object.entries(entries).map(([key, uploaded]) => [key, { uploaded }]));
 
 export const getRun = async (): Promise<ImportRun | null> => ((await IMPORT.doc('run').get()).data() as ImportRun) || null;
 
@@ -154,5 +175,6 @@ export const forgetChannel = async (channel: string) => {
     posts.docs.slice(start, start + BATCH_LIMIT).forEach(doc => batch.delete(doc.ref));
     await batch.commit();
   }
+  cache.write(posts.docs.map(doc => ({ key: doc.id, deleted: true })));
   return posts.size;
 };

@@ -250,6 +250,12 @@ service cloud.firestore {
       allow read, delete: if isAdmin();
     }
 
+    // Active listings packed for visitors; published by the watcher on the owner's computer (admin SDK).
+    match /listing_snapshot/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     match /google_places_review_cache/{listingId} {
       allow read: if true;
       allow write: if false;

@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import firebaseConfig from './config/firebaseConfig';
+import { listingWritesAfter, loadListingSnapshot, rememberListingWrite, type ListingSnapshot } from './utils/listingSnapshot';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
@@ -248,6 +249,7 @@ export async function setDocument<T = any>(path: string, docId: string, data: an
     const dataForWrite = LISTING_COLLECTIONS.includes(path) ? sanitizeListingForFirestore(data) : data;
     const sanitizedData = cleanUndefined(dataForWrite);
     await setDoc(docRef, sanitizedData);
+    if (LISTING_COLLECTIONS.includes(path)) rememberListingWrite(path, docId);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `${path}/${docId}`);
   }
@@ -259,6 +261,7 @@ export async function addDocument<T = any>(path: string, data: any): Promise<str
     const dataForWrite = LISTING_COLLECTIONS.includes(path) ? sanitizeListingForFirestore(data) : data;
     const sanitizedData = cleanUndefined(dataForWrite);
     const addedDoc = await addDoc(docRef, sanitizedData);
+    if (LISTING_COLLECTIONS.includes(path)) rememberListingWrite(path, addedDoc.id);
     return addedDoc.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -272,6 +275,7 @@ export async function updateDocument(path: string, docId: string, data: any): Pr
     const dataForWrite = LISTING_COLLECTIONS.includes(path) ? sanitizeListingForFirestore(data) : data;
     const sanitizedData = cleanUndefined(dataForWrite);
     await updateDoc(docRef, sanitizedData);
+    if (LISTING_COLLECTIONS.includes(path)) rememberListingWrite(path, docId);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `${path}/${docId}`);
   }
@@ -281,6 +285,7 @@ export async function deleteDocument(path: string, docId: string): Promise<void>
   try {
     const docRef = doc(db, path, docId);
     await deleteDoc(docRef);
+    if (LISTING_COLLECTIONS.includes(path)) rememberListingWrite(path, docId);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${path}/${docId}`);
   }
@@ -322,10 +327,31 @@ const getDocsFromServerOrCache = async (listingsQuery: Query) => {
 
 // Admins load everything; everyone else loads active listings plus their own in any status,
 // so drafts, moderation queues and bulk imports are not downloaded by every visitor.
-const getListingsForUser = async (collectionPath: string, user?: FirebaseSyncUser) => {
-  if (user && isAdminSyncUser(user)) return getCollection(collectionPath);
-
+// Active listings come from the snapshot when there is one; what it may not have yet is read directly.
+const getListingsForUser = async (collectionPath: string, user: FirebaseSyncUser | undefined, snapshot: ListingSnapshot | null) => {
+  const isAdminUser = Boolean(user && isAdminSyncUser(user));
   const listingsRef = collection(db, collectionPath);
+  if (snapshot) {
+    const listings = new Map<string, any>((snapshot.collections[collectionPath] || []).map(listing => [listing.id, listing]));
+    const [own, changed] = await Promise.all([
+      user ? getDocsFromServerOrCache(isAdminUser
+        ? query(listingsRef, where('status', '!=', 'active'))
+        : query(listingsRef, where('ownerId', '==', user.uid))) : null,
+      Promise.all(listingWritesAfter(collectionPath, snapshot.builtAt).map(async id => ({
+        id,
+        // A failed read keeps the listing as the snapshot has it.
+        listing: await getDocFromServer(doc(listingsRef, id)).catch(() => null)
+      })))
+    ]);
+    own?.docs.forEach(listing => listings.set(listing.id, { id: listing.id, ...listing.data() }));
+    changed.forEach(({ id, listing }) => {
+      if (listing?.exists()) listings.set(id, { id, ...listing.data() });
+      else if (listing) listings.delete(id);
+    });
+    return Array.from(listings.values());
+  }
+  if (isAdminUser) return getCollection(collectionPath);
+
   const snapshots = await Promise.all([
     getDocsFromServerOrCache(query(listingsRef, where('status', '==', 'active'))),
     ...(user ? [getDocsFromServerOrCache(query(listingsRef, where('ownerId', '==', user.uid)))] : [])
@@ -380,11 +406,12 @@ function fillRequiredListingFields(listing: any) {
 }
 
 export async function syncWithFirebase(user?: FirebaseSyncUser): Promise<{ listings: any[], bookings: any[] }> {
+  const snapshot = await loadListingSnapshot(db, Boolean(user && isAdminSyncUser(user)));
   const firebaseListingsByCollection = await Promise.all(
     LISTING_COLLECTIONS.map(async collectionPath => {
       try {
         // A document without a category is a leftover of a partial write, not a listing.
-        const listings = (await getListingsForUser(collectionPath, user)).filter(listing => listing.category);
+        const listings = (await getListingsForUser(collectionPath, user, snapshot)).filter(listing => listing.category);
         return {
           collectionPath,
           listings: MODERATED_COLLECTIONS.includes(collectionPath)
