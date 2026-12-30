@@ -84,6 +84,11 @@ const sameTopic = (a: Listing, b: Listing) => a.category === b.category
   && (a.subCategory || '') === (b.subCategory || '')
   && (a.category !== 'services' || (a.serviceSubcategory || '') === (b.serviceSubcategory || ''));
 
+const OBJECT_SECTIONS = new Set(['housing', 'transport', 'investments']);
+const TITLE_OVERLAP = 0.5;
+// Runs of digits in a title: "2BR" and "2 спальни" both give 2, "ZX25R" gives 25.
+const titleNumbers = (listing: Listing) => new Set(norm(listing.title || '').match(/\d+/g) || []);
+
 // Signs of two different offers from one seller (an agency posting different villas from one template):
 // prices more than 10% apart, another district, another model.
 const differentOffer = (a: Listing, b: Listing) => {
@@ -93,7 +98,18 @@ const differentOffer = (a: Listing, b: Listing) => {
   if (a.district && b.district && a.district !== b.district) return true;
   const modelA = norm(a.classifiedAttributes?.classified_model || a.vehicleModel || '');
   const modelB = norm(b.classifiedAttributes?.classified_model || b.vehicleModel || '');
-  return Boolean(modelA && modelB && modelA !== modelB);
+  if (modelA && modelB && modelA !== modelB) return true;
+  // Numbers in the titles that have nothing in common: "3BR" and "2BR", "Ninja 250" and "ZX25R".
+  const numbersA = titleNumbers(a);
+  const numbersB = titleNumbers(b);
+  if (numbersA.size && numbersB.size && ![...numbersA].some(token => numbersB.has(token))) return true;
+  // Pages of one site are its different objects (a site gives every page the same phone).
+  if (a.importSource === 'site' && b.importSource === 'site' && a.sourceChannel === b.sourceChannel
+    && a.sourceUrl && b.sourceUrl && a.sourceUrl !== b.sourceUrl) return true;
+  // Rental and property agencies post many objects with one contact and one template text:
+  // there the titles have to name the same object too.
+  if (OBJECT_SECTIONS.has(a.category) && keywordOverlap(a.title || '', b.title || '') < TITLE_OVERLAP) return true;
+  return false;
 };
 
 const REPOST_TEXT_SIMILARITY = 0.85;
