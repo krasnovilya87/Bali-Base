@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0 --strictPort --configLoader runner",
     "dev:full": "node scripts/dev-with-api.mjs",
-    "build": "vite build",
+    "build": "vite build && tsx scripts/build-seo-pages.ts",
     "preview": "vite preview",
     "start": "tsx src/server/app.ts",
     "server": "tsx src/server/app.ts",

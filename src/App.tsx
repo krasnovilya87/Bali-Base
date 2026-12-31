@@ -11,7 +11,7 @@ import { THEME } from './theme';
 import { DEFAULT_LANGUAGE, LanguageCode, loadTranslations, t } from './i18n';
 import { I18nProvider } from './i18nContext';
 import { CURRENCIES, CurrencyKey, getStoredCurrency, storeCurrency } from './app/currency';
-import { getDeviceLanguage } from './app/language';
+import { getDeviceLanguage, storeLanguage } from './app/language';
 import CurrencyLanguageControls from './app/components/CurrencyLanguageControls';
 import {
   ADS_L3_SUBCATEGORIES,
@@ -111,6 +111,19 @@ const readCreateWizardDeepLink = (): CreateWizardDeepLink | null => {
   };
 };
 
+// Links from the pages for search engines (scripts/build-seo-pages.ts): /?section=housing&sub=entire_place
+const readSectionDeepLink = () => {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const currentL1 = params.get('section') || '';
+  if (!Object.prototype.hasOwnProperty.call(SUBCATEGORIES_MAP, currentL1)) return null;
+  const sub = params.get('sub') || '';
+  return {
+    currentL1,
+    currentL2: getSelectableSubcategoryIdsForL1(currentL1).includes(sub) ? [sub] : getDefaultSubcategorySelection(currentL1)
+  };
+};
+
 const getDefaultFilters = (): FilterState => ({
   priceMin: 0,
   priceMax: 30000000,
@@ -194,6 +207,9 @@ const readStoredMenuSelection = () => {
 
   if (typeof window === 'undefined') return defaultSelection;
 
+  const sectionLink = readSectionDeepLink();
+  if (sectionLink) return sectionLink;
+
   try {
     const raw = window.localStorage.getItem(MENU_SELECTION_STORAGE_KEY);
     if (!raw) return defaultSelection;
@@ -256,7 +272,7 @@ const readInitialView = (): AppView => {
   const authReturnView = readAuthReturnView();
   if (authReturnView) return authReturnView;
   if (typeof window === 'undefined') return 'cover';
-  if (readCreateWizardDeepLink()) return 'app';
+  if (readCreateWizardDeepLink() || readSectionDeepLink()) return 'app';
 
   try {
     window.sessionStorage.removeItem('bali_base_static_cover_done');
@@ -649,6 +665,14 @@ export default function App() {
     storeCurrency(activeCurrency);
   }, [activeCurrency]);
   const [activeLanguage, setActiveLanguage] = useState<LanguageCode>(() => getDeviceLanguage());
+  useEffect(() => {
+    // The link has been read: a reload must not undo what the visitor chooses later.
+    const url = new URL(window.location.href);
+    if (!['section', 'sub', 'lang'].some(name => url.searchParams.has(name))) return;
+    if (url.searchParams.has('lang')) storeLanguage(activeLanguage);
+    ['section', 'sub', 'lang'].forEach(name => url.searchParams.delete(name));
+    window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+  }, []);
   const [, setI18nVersion] = useState(0);
   const tr = (key: string, params?: Record<string, string | number>) => t(activeLanguage, key, params);
   const updateL2ScrollControls = React.useCallback(() => {
@@ -2697,6 +2721,9 @@ export default function App() {
             <footer ref={footerRef} className="shrink-0 bg-white border-t border-[#E5E7EB] text-center mt-auto font-sans text-xs text-gray-400 select-none py-8">
               <div className="max-w-7xl mx-auto px-4 space-y-3">
                 <div className="flex flex-wrap justify-center gap-x-8 gap-y-2 text-gray-500 font-semibold sm:gap-x-10">
+                  <a href={activeLanguage === 'RU' ? '/ru/' : '/en/'} className="transition hover:text-[#FF7A50]">
+                    {tr('footer.catalog')}
+                  </a>
                   <a href="/faq.html" className="transition hover:text-[#FF7A50]">
                     {tr('footer.faq')}
                   </a>

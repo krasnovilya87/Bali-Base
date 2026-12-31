@@ -523,6 +523,7 @@ const de: TranslationDictionary = {
   "footer.title": "BALI BASE PLATFORM v2.0 - Kleinanzeigen mit direkter Verbindung",
   "footer.body": "Unterkünfte, Transport und Services auf Bali direkt von Eigentümern.\nKeine Plattformprovision. Die Zahlung erfolgt direkt an den Anbieter.",
   "footer.terms": "Nutzungsbedingungen",
+  "footer.catalog": "Alle Anzeigen",
   "footer.faq": "FAQ",
   "footer.privacy": "Datenschutzrichtlinie",
   "footer.listingContentPolicy": "Richtlinie für Anzeigen und Inhalte",

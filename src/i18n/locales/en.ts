@@ -535,6 +535,7 @@ const en: TranslationDictionary = {
   "footer.title": "BALI BASE PLATFORM v2.0 - direct connections classifieds",
   "footer.body": "Housing, transport, and services in Bali directly from owners.\nNo platform commission. Payment is made directly to the provider.",
   "footer.terms": "Terms of Use",
+  "footer.catalog": "All listings",
   "footer.faq": "FAQ",
   "footer.privacy": "Privacy Policy",
   "footer.listingContentPolicy": "Listing & Content Policy",

@@ -11,7 +11,17 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="icon" type="image/webp" href="/assets/images/site/favicon.webp" />
-    <title>Bali Base</title>
+    <title>Bali Base: villas, scooters, services and events in Bali</title>
+    <meta name="description" content="Villas, apartments and rooms, scooters and cars, services, marketplace and events in Bali. Listings directly from owners, with no aggregator fees." />
+    <link rel="canonical" href="https://balibase.id/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Bali Base" />
+    <meta property="og:title" content="Bali Base: villas, scooters, services and events in Bali" />
+    <meta property="og:description" content="Everything you need in Bali directly from owners at honest prices with no aggregator fees" />
+    <meta property="og:url" content="https://balibase.id/" />
+    <meta property="og:image" content="https://balibase.id/assets/images/site/og-cover.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Bali Base","url":"https://balibase.id/"}</script>
     <style>
       .pu-window-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-shrink:0;padding:1rem 1.25rem;border-bottom:1px solid #E5E7EB}
       .pu-close{width:2.25rem;height:2.25rem;flex-shrink:0;border:0;border-radius:9999px;background:#fff;color:#6B7280;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color 180ms ease,color 180ms ease,transform 180ms ease}
@@ -78,6 +88,7 @@
       </div>
     </section>
     <div id="root"></div>
+    <noscript><a href="/en/">Bali listings</a> <a href="/ru/">Объявления Бали</a></noscript>
     <script>
       (() => {
         const cover = document.getElementById('static-cover');
@@ -86,7 +97,9 @@
         const userAgent = navigator.userAgent || '';
         const isMobileSafari = isMobile && /Version\/[\d.]+.*Mobile.*Safari/i.test(userAgent);
         const isStandaloneApp = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-        const isCreateWizardDeepLink = new URLSearchParams(window.location.search).get('create') === '1';
+        const pageParams = new URLSearchParams(window.location.search);
+        // Links into the app: the listing wizard, or a section or listing from a page for search engines.
+        const isDeepLink = pageParams.get('create') === '1' || pageParams.has('section') || pageParams.has('listing');
         const staticTranslations = {
           EN: {
             'brand.name': 'Bali Base',
@@ -115,6 +128,8 @@
           }
         };
         const getStaticLanguage = () => {
+          const linkLanguage = new URLSearchParams(window.location.search).get('lang')?.toUpperCase();
+          if (linkLanguage && staticTranslations[linkLanguage]) return linkLanguage;
           const savedLanguage = window.localStorage.getItem('bali_base_language');
           if (savedLanguage && staticTranslations[savedLanguage]) return savedLanguage;
           const deviceLanguages = navigator.languages?.length ? navigator.languages : [navigator.language];
@@ -157,7 +172,7 @@
           document.body.scrollTop = 0;
         };
 
-        if (!cover || !isRootRoute || !isMobileSafari || isStandaloneApp || isCreateWizardDeepLink) {
+        if (!cover || !isRootRoute || !isMobileSafari || isStandaloneApp || isDeepLink) {
           cover?.remove();
           resetScroll();
           window.requestAnimationFrame(resetScroll);

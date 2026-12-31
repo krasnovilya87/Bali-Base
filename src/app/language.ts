@@ -25,6 +25,10 @@ export const getDeviceLanguage = (): LanguageCode => {
   };
 
   if (typeof window !== 'undefined') {
+    // Pages for search engines open the app in the language of the page.
+    const linkLanguage = languageMap[new URLSearchParams(window.location.search).get('lang')?.toLowerCase() || ''];
+    if (linkLanguage) return linkLanguage;
+
     const savedLanguage = window.localStorage.getItem(LANGUAGE_STORAGE_KEY) as LanguageCode | null;
     if (savedLanguage && Object.values(languageMap).includes(savedLanguage)) {
       return savedLanguage;

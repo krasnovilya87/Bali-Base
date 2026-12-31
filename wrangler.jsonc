@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The site balibase.id: static files of dist/, deployed by Cloudflare Workers Builds on every push to main.
+  "name": "bali-base",
+  "compatibility_date": "2026-12-17",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    // Unknown addresses answer 404 with dist/404.html; /adm has its own file (scripts/build-seo-pages.ts).
+    "not_found_handling": "404-page"
+  }
+}

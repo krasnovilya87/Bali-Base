@@ -522,6 +522,7 @@ const id: TranslationDictionary = {
   "footer.title": "BALI BASE PLATFORM v2.0 - iklan koneksi langsung",
   "footer.body": "Akomodasi, transportasi, dan layanan di Bali langsung dari pemilik.\nTanpa komisi platform. Pembayaran dilakukan langsung kepada penyedia.",
   "footer.terms": "Ketentuan Penggunaan",
+  "footer.catalog": "Semua iklan",
   "footer.faq": "FAQ",
   "footer.privacy": "Kebijakan Privasi",
   "footer.listingContentPolicy": "Kebijakan Iklan dan Konten",
