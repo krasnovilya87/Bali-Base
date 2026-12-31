@@ -1,0 +1,12 @@
+name = "bali-base-daily-rebuild"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = false
+preview_urls = false
+
+# The deploy hook "daily-rebuild" of the bali-base Worker is kept in the secret DEPLOY_HOOK_URL.
+[triggers]
+crons = ["30 8 * * *"] # UTC, after the daily Firestore quota reset
+
+[observability]
+enabled = true
