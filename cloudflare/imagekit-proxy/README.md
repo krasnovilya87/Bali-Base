@@ -28,7 +28,7 @@ Production voice transcription uses
 valid Firebase App Check token, applies its own rate limit, and reads the Groq
 key only from the encrypted `GROQ_API_KEY` Worker secret.
 
-`wrangler.toml` also declares Cloudflare's native `UPLOAD_RATE_LIMITER`
+`wrangler.jsonc` also declares Cloudflare's native `UPLOAD_RATE_LIMITER`
 binding. It provides a shared per-user minute limit at each Cloudflare
 location; the existing hourly guard remains as defense in depth. Wrangler
 4.36.0 or newer is required for this binding.

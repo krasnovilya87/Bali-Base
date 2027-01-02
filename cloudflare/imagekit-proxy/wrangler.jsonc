@@ -1,0 +1,17 @@
+{
+  // Keep this file as wrangler.jsonc: wrangler looks for a .jsonc in the parent folders before it looks for a
+  // .toml here, so with a wrangler.toml it deploys the site config from the repository root over this Worker.
+  "name": "wild-hill-55ef",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-02",
+  "workers_dev": false,
+  "routes": [{ "pattern": "media.balibase.id", "custom_domain": true }],
+  "vars": {
+    "FIREBASE_PROJECT_NUMBER": "516937970438",
+    "FIREBASE_APP_ID": "1:516937970438:web:0e3fd968cceb55eebd6487"
+  },
+  "ratelimits": [
+    { "name": "UPLOAD_RATE_LIMITER", "namespace_id": "516937970438", "simple": { "limit": 10, "period": 60 } },
+    { "name": "VOICE_RATE_LIMITER", "namespace_id": "516937970439", "simple": { "limit": 5, "period": 60 } }
+  ]
+}
